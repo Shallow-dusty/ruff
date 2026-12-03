@@ -4,7 +4,9 @@ use std::path::Path;
 use bitflags::bitflags;
 use rustc_hash::FxHashMap;
 
-use ruff_python_ast::helpers::{from_relative_import, map_subscript, resolve_imported_module_path};
+use ruff_python_ast::helpers::{
+    from_relative_import, map_callable, map_subscript, resolve_imported_module_path,
+};
 use ruff_python_ast::name::{QualifiedName, UnqualifiedName};
 use ruff_python_ast::{self as ast, Alias, Expr, ExprContext, PySourceType, PythonVersion, Stmt};
 use ruff_python_stdlib::builtins::{is_python_builtin, python_builtins, python_magic_globals};
@@ -515,31 +517,48 @@ impl<'a> SemanticModel<'a> {
         symbol: &str,
         type_scope: ScopeId,
     ) -> Option<(ScopeId, BindingId)> {
-        if self.in_stub_file() || !self.in_annotation() {
+        if self.in_stub_file() {
             return None;
         }
 
-        let scope = self.current_scope();
-        let owner_type_scope = match scope.kind {
-            ScopeKind::Type => self.scope_id,
-            ScopeKind::Class(_) => scope.parent?,
-            // Function-local annotations do not become part of `__annotations__`.
-            _ => return None,
-        };
-
         let (scope_id, alternative) = if self.in_string_type_definition()
-            || self.flags.contains(SemanticModelFlags::FUTURE_ANNOTATIONS)
+            || (self.in_annotation() && self.flags.contains(SemanticModelFlags::FUTURE_ANNOTATIONS))
         {
-            // `typing.get_type_hints` gets the type parameters from the annotated object,
-            // not from enclosing classes or functions. An outer type parameter and a module
-            // name can therefore both be used by the same annotation.
-            if owner_type_scope == type_scope {
+            let global = self.scopes.global().get(symbol)?;
+            if self.in_deferred_type_alias_value() {
+                // A `type` statement retains its annotation scope. Unlike an assignment, it
+                // doesn't expose its right-hand side as a type argument to `get_type_hints`.
                 return None;
             }
-            (ScopeId::global(), self.scopes.global().get(symbol)?)
+            if self.in_annotation() {
+                // A lambda or comprehension inside an annotation does not change which
+                // function or class owns the annotation.
+                let owner = self.scopes.ancestor_ids(self.scope_id).find(|&id| {
+                    !matches!(
+                        self.scopes[id].kind,
+                        ScopeKind::Lambda(_) | ScopeKind::Generator { .. }
+                    )
+                })?;
+                match self.scopes[owner].kind {
+                    ScopeKind::Function(_) => return None, // Local annotations aren't exposed.
+                    ScopeKind::Type if owner == type_scope => return None,
+                    ScopeKind::Class(class)
+                        if self.scopes[owner].parent == Some(type_scope)
+                            && !self.class_copies_annotations_to_constructor(class) =>
+                    {
+                        return None;
+                    }
+                    _ => {}
+                }
+            }
+            // `get_type_hints` only receives the type parameters attached to its target.
+            // An enclosing generic's parameters can be absent, as can all type parameters
+            // when a string type is stored and used outside its defining scope.
+            (ScopeId::global(), global)
         } else if self.target_version.defers_annotations()
             && self.in_future_type_definition()
-            && scope.kind.is_type()
+            && self.in_annotation()
+            && self.current_scope().kind.is_type()
         {
             // A method's Python 3.14 annotation function can resolve a name in the
             // enclosing class namespace before falling back to the method's type parameter.
@@ -552,6 +571,19 @@ impl<'a> SemanticModel<'a> {
             return None;
         };
         (!self.bindings[alternative].is_unbound()).then_some((scope_id, alternative))
+    }
+
+    /// Generated constructors can reuse field annotations without the class's type parameters.
+    fn class_copies_annotations_to_constructor(&self, class: &ast::StmtClassDef) -> bool {
+        class.decorator_list.iter().any(|decorator| {
+            self.matches_qualified_name(
+                map_callable(&decorator.expression),
+                &["dataclasses", "dataclass"],
+            )
+        }) || class
+            .bases()
+            .iter()
+            .any(|base| self.match_typing_expr(base, "NamedTuple"))
     }
 
     /// Return whether a bare annotation declares this name in a scope visible to a load.

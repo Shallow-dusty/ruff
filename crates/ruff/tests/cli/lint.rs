@@ -4482,6 +4482,62 @@ fn pep695_type_parameter_rename_avoids_deferred_annotation_conflicts() -> Result
     Ok(())
 }
 
+#[test]
+fn pep695_stringified_types_can_escape_their_defining_scope() -> Result<()> {
+    for source in [
+        indoc! {"
+            from __future__ import annotations
+            from dataclasses import dataclass as data
+            from datetime import date as _Day
+
+            @data(frozen=True)
+            class Box[_Day]:
+                value: _Day
+            "},
+        indoc! {r#"
+            from datetime import date as _Day
+            from typing import Optional
+
+            class Box[_Day]:
+                Maybe = Optional["_Day"]
+            "#},
+        indoc! {r#"
+            from datetime import date as _Day
+            from typing import NamedTuple
+
+            class Box[_Day]:
+                Row = NamedTuple("Row", [("value", "_Day")])
+            "#},
+        indoc! {"
+            from __future__ import annotations
+            from datetime import date as _Day
+            from typing import Annotated
+
+            class Box[_Day]:
+                def method(self) -> Annotated[int, lambda: _Day]: ...
+            "},
+    ] {
+        let test = CliTest::with_file("test.py", source)?;
+        let output = test
+            .check_command()
+            .args([
+                "--isolated",
+                "--select=F401,UP049",
+                "--target-version=py312",
+                "--fix",
+                "--unsafe-fixes",
+                "test.py",
+            ])
+            .output()?;
+        let stdout = str::from_utf8(&output.stdout)?;
+        assert_eq!(output.status.code(), Some(1), "{source}\n{output:?}");
+        assert!(stdout.contains("UP049"), "{source}\n{stdout}");
+        assert!(!stdout.contains("F401"), "{source}\n{stdout}");
+        assert_eq!(test.read_file("test.py")?, source);
+    }
+    Ok(())
+}
+
 /// Test that `noqa` comments with rule codes
 /// 1. Get replaced with Ruff-specific suppression comments (RUF105)
 /// 2. Use human-readable rule names instead of codes (RUF106)
