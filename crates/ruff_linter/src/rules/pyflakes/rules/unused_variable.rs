@@ -5,7 +5,7 @@ use ruff_macros::{ViolationMetadata, derive_message_formats};
 use ruff_python_ast::helpers::{contains_effect, is_stub_body};
 use ruff_python_ast::token::parenthesized_range;
 use ruff_python_ast::token::{TokenKind, Tokens};
-use ruff_python_ast::visitor::{Visitor, walk_expr, walk_stmt};
+use ruff_python_ast::visitor::{Visitor, walk_comprehension, walk_expr, walk_stmt};
 use ruff_python_ast::{self as ast, AnyParameterRef, ExceptHandler, Expr, Stmt};
 use ruff_python_semantic::analyze::typing::find_binding_value;
 use ruff_python_semantic::{Binding, BindingId, BindingKind, ScopeId, SemanticModel};
@@ -194,10 +194,46 @@ struct ExceptionTargetLoads<'a> {
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum EvaluationKind {
-    Call,
+    Call(CallKind),
     Annotations,
     AliasValue,
-    Iteration,
+    Resume(ResumeKind),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum CallKind {
+    Direct,
+    Resumed(ResumeKind),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum ResumeKind {
+    Await,
+    Iterate,
+    AsyncIterate,
+}
+
+impl ResumeKind {
+    fn iteration(is_async: bool) -> Self {
+        if is_async {
+            Self::AsyncIterate
+        } else {
+            Self::Iterate
+        }
+    }
+}
+
+impl CallKind {
+    /// Match the operation that enters the body, rather than just creating a generator
+    /// or coroutine object.
+    fn executes(self, is_async: bool, has_yield: bool) -> bool {
+        self == match (is_async, has_yield) {
+            (false, false) => Self::Direct,
+            (true, false) => Self::Resumed(ResumeKind::Await),
+            (false, true) => Self::Resumed(ResumeKind::Iterate),
+            (true, true) => Self::Resumed(ResumeKind::AsyncIterate),
+        }
+    }
 }
 
 impl<'a> ExceptionTargetLoads<'a> {
@@ -212,10 +248,14 @@ impl<'a> ExceptionTargetLoads<'a> {
             }
             let binding = self.semantic.binding(id);
             match (kind, binding.statement(self.semantic)) {
-                (EvaluationKind::Call, Some(Stmt::FunctionDef(function)))
-                    if binding.kind.is_function_definition() && !function.is_async =>
+                (EvaluationKind::Call(call_kind), Some(Stmt::FunctionDef(function)))
+                    if binding.kind.is_function_definition() =>
                 {
-                    self.pending.push(Evaluation::Body(&function.body));
+                    let mut yields = YieldFinder::default();
+                    yields.visit_body(&function.body);
+                    if call_kind.executes(function.is_async, yields.found) {
+                        self.pending.push(Evaluation::Body(&function.body));
+                    }
                     return;
                 }
                 (EvaluationKind::Annotations, Some(Stmt::FunctionDef(function)))
@@ -257,14 +297,41 @@ impl<'a> ExceptionTargetLoads<'a> {
             expr = value;
         }
         match (kind, expr) {
-            (EvaluationKind::Call, Expr::Lambda(lambda)) => {
-                self.pending.push(Evaluation::Expression(&lambda.body));
+            (EvaluationKind::Call(call_kind), Expr::Lambda(lambda)) => {
+                let mut yields = YieldFinder::default();
+                yields.visit_expr(&lambda.body);
+                if call_kind.executes(false, yields.found) {
+                    self.pending.push(Evaluation::Expression(&lambda.body));
+                }
             }
-            (EvaluationKind::Iteration, Expr::Generator(generator)) => {
+            (EvaluationKind::Resume(resume), Expr::Call(call)) => {
+                if resume == ResumeKind::Await
+                    && self.is_builtin_call(&call.func, "anext")
+                    && let [arg, ..] = call.arguments.args.as_ref()
+                {
+                    self.resume(arg, ResumeKind::AsyncIterate);
+                } else {
+                    self.evaluate(&call.func, EvaluationKind::Call(CallKind::Resumed(resume)));
+                }
+            }
+            (
+                EvaluationKind::Resume(ResumeKind::Iterate | ResumeKind::AsyncIterate),
+                Expr::Generator(generator),
+            ) => {
                 self.pending.push(Evaluation::Generator(generator));
             }
             _ => {}
         }
+    }
+
+    fn resume(&mut self, expr: &'a Expr, kind: ResumeKind) {
+        self.evaluate(expr, EvaluationKind::Resume(kind));
+    }
+
+    fn is_builtin_call(&self, expr: &Expr, builtin: &str) -> bool {
+        self.semantic.resolve_qualified_name(expr).is_some_and(
+            |name| matches!(name.segments(), ["" | "builtins", member] if *member == builtin),
+        )
     }
 
     fn reads_target(&self, name: &ast::ExprName) -> bool {
@@ -291,7 +358,8 @@ impl<'a> ExceptionTargetLoads<'a> {
 
     fn visit_generator_body(&mut self, generator: &'a ast::ExprGenerator) {
         if let Some((first, rest)) = generator.generators.split_first() {
-            // The first iterable was evaluated when the generator was created.
+            // Creation evaluated the first iterable, but did not advance it.
+            self.resume(&first.iter, ResumeKind::iteration(first.is_async));
             self.visit_expr(&first.target);
             for condition in &first.ifs {
                 self.visit_expr(condition);
@@ -322,7 +390,7 @@ impl<'a> Visitor<'a> for ExceptionTargetLoads<'a> {
             }
             Stmt::TypeAlias(_) => {}
             Stmt::For(for_stmt) => {
-                self.evaluate(&for_stmt.iter, EvaluationKind::Iteration);
+                self.resume(&for_stmt.iter, ResumeKind::iteration(for_stmt.is_async));
                 walk_stmt(self, stmt);
             }
             _ => walk_stmt(self, stmt),
@@ -330,6 +398,14 @@ impl<'a> Visitor<'a> for ExceptionTargetLoads<'a> {
     }
 
     fn visit_annotation(&mut self, _expr: &'a Expr) {}
+
+    fn visit_comprehension(&mut self, comprehension: &'a ast::Comprehension) {
+        self.resume(
+            &comprehension.iter,
+            ResumeKind::iteration(comprehension.is_async),
+        );
+        walk_comprehension(self, comprehension);
+    }
 
     fn visit_expr(&mut self, expr: &'a Expr) {
         if self.found {
@@ -342,17 +418,40 @@ impl<'a> Visitor<'a> for ExceptionTargetLoads<'a> {
                 self.found = self.reads_target(name);
             }
             Expr::Call(call) => {
-                self.evaluate(&call.func, EvaluationKind::Call);
+                self.evaluate(&call.func, EvaluationKind::Call(CallKind::Direct));
                 if let [arg, ..] = call.arguments.args.as_ref()
-                    && let Expr::Name(name) = call.func.as_ref()
-                    && name.id == "next"
-                    && self
-                        .semantic
-                        .resolve_name(name)
-                        .is_some_and(|id| self.semantic.binding(id).kind.is_builtin())
+                    && let Some(name) = self.semantic.resolve_qualified_name(&call.func)
+                    && matches!(
+                        name.segments(),
+                        [
+                            "" | "builtins",
+                            "next"
+                                | "list"
+                                | "tuple"
+                                | "set"
+                                | "frozenset"
+                                | "dict"
+                                | "sorted"
+                                | "sum"
+                                | "any"
+                                | "all"
+                        ]
+                    )
                 {
-                    self.evaluate(arg, EvaluationKind::Iteration);
+                    self.resume(arg, ResumeKind::Iterate);
                 }
+                walk_expr(self, expr);
+            }
+            Expr::Await(await_expr) => {
+                self.resume(&await_expr.value, ResumeKind::Await);
+                walk_expr(self, expr);
+            }
+            Expr::YieldFrom(yield_from) => {
+                self.resume(&yield_from.value, ResumeKind::Iterate);
+                walk_expr(self, expr);
+            }
+            Expr::Starred(starred) if starred.ctx.is_load() => {
+                self.resume(&starred.value, ResumeKind::Iterate);
                 walk_expr(self, expr);
             }
             Expr::Attribute(attr) => {
@@ -375,6 +474,57 @@ impl<'a> Visitor<'a> for ExceptionTargetLoads<'a> {
             Expr::Generator(generator) => {
                 if let Some(first) = generator.generators.first() {
                     self.visit_expr(&first.iter);
+                }
+            }
+            _ => walk_expr(self, expr),
+        }
+    }
+}
+
+/// Find a `yield` in the function's own body. A nested definition's header can run in
+/// the outer function, but a `yield` in the nested body does not make the outer function
+/// a generator.
+#[derive(Default)]
+struct YieldFinder {
+    found: bool,
+}
+
+impl<'a> Visitor<'a> for YieldFinder {
+    fn visit_stmt(&mut self, stmt: &'a Stmt) {
+        if self.found {
+            return;
+        }
+        match stmt {
+            Stmt::FunctionDef(function) => {
+                for decorator in &function.decorator_list {
+                    self.visit_decorator(decorator);
+                }
+                self.visit_parameters(&function.parameters);
+                if let Some(returns) = &function.returns {
+                    self.visit_annotation(returns);
+                }
+            }
+            Stmt::ClassDef(class) => {
+                for decorator in &class.decorator_list {
+                    self.visit_decorator(decorator);
+                }
+                if let Some(arguments) = &class.arguments {
+                    self.visit_arguments(arguments);
+                }
+            }
+            _ => walk_stmt(self, stmt),
+        }
+    }
+
+    fn visit_expr(&mut self, expr: &'a Expr) {
+        if self.found {
+            return;
+        }
+        match expr {
+            Expr::Yield(_) | Expr::YieldFrom(_) => self.found = true,
+            Expr::Lambda(lambda) => {
+                if let Some(parameters) = &lambda.parameters {
+                    self.visit_parameters(parameters);
                 }
             }
             _ => walk_expr(self, expr),

@@ -318,3 +318,54 @@ try:
     raise ValueError("caught")
 except ValueError as class_annotation:
     print(AnnotatedClass.__annotations__["value"])
+
+
+async def coroutine_awaited_in_handler():
+    error = "old"
+    print(error)
+
+    async def read():
+        return error
+
+    try:
+        raise ValueError("caught")
+    except ValueError as error:
+        print(await read())
+
+
+async def coroutine_closed_without_running():
+    error = "old"
+    print(error)
+
+    async def read():
+        return error
+
+    try:
+        raise ValueError("caught")
+    except ValueError as error:
+        read().close()
+
+
+def generator_created_in_handler():
+    def values():
+        yield error
+
+    try:
+        raise ValueError("caught")
+    except ValueError as error:
+        pending = values()
+    error = "later"
+    print(next(pending))
+
+
+def generator_function_advanced_in_handler():
+    error = "old"
+    print(error)
+
+    def values():
+        yield error
+
+    try:
+        raise ValueError("caught")
+    except ValueError as error:
+        print(next(values()))

@@ -260,6 +260,56 @@ def f():
         assert!(diagnostics.is_empty());
     }
 
+    #[test_case(true, "return error", "print(await pending)", false)]
+    #[test_case(true, "yield error", "print(await anext(pending))", false)]
+    #[test_case(true, "yield error", "async for item in pending: print(item)", false)]
+    #[test_case(true, "yield error", "anext(pending)", true)]
+    #[test_case(false, "yield error", "for item in pending: print(item)", false)]
+    #[test_case(false, "yield error", "print(list(pending))", false)]
+    #[test_case(false, "yield from (error,)", "print(next(pending))", false)]
+    fn unused_exception_target_resume(is_async: bool, body: &str, consumer: &str, unused: bool) {
+        let qualifier = if is_async { "async " } else { "" };
+        let diagnostics = test_snippet(
+            &format!(
+                r#"
+async def f():
+    error = "old"
+    print(error)
+    {qualifier}def read():
+        {body}
+    try:
+        raise ValueError
+    except ValueError as error:
+        pending = read()
+        {consumer}
+"#,
+            ),
+            &LinterSettings::for_rule(Rule::UnusedVariable)
+                .with_target_version(ruff_python_ast::PythonVersion::PY315),
+        );
+        assert_eq!(diagnostics.len(), usize::from(unused));
+    }
+
+    #[test]
+    fn unused_exception_target_function_with_nested_generator() {
+        let diagnostics = test_snippet(
+            r#"
+def f():
+    def read():
+        def values():
+            yield 1
+        print(values)
+        return error
+    try:
+        raise ValueError
+    except ValueError as error:
+        print(read())
+"#,
+            &LinterSettings::for_rule(Rule::UnusedVariable),
+        );
+        assert!(diagnostics.is_empty());
+    }
+
     #[test]
     fn unused_exception_target_fix_safety() {
         let diagnostics = test_snippet(
