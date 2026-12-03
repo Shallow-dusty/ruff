@@ -197,3 +197,19 @@ def f():
     except Exception as x:
         pass
     del x
+
+
+# OK: A conditional reassignment can leave the loop variable in use.
+def f(replace):
+    for x in (1, 2):
+        yield x
+    if replace:
+        x = 3
+    print(x)
+    try:
+        pass
+    except ValueError as x:
+        pass
+
+
+list(f(False))

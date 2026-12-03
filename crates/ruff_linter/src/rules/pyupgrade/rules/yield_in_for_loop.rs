@@ -129,14 +129,17 @@ pub(crate) fn yield_in_for_loop(checker: &Checker, stmt_for: &ast::StmtFor) {
                 .any(|reference_id| semantic.reference(reference_id).range() != name.range())
         };
 
-        // Check the loop binding itself: a later exception target doesn't inherit its
-        // references. Still consider the latest bound name for ordinary reassignments.
-        semantic.resolve_name(name).is_some_and(used_elsewhere)
+        // A conditional reassignment may receive references to the loop value, and a
+        // later exception target doesn't inherit those references. Check every binding
+        // added since the loop rather than just the final binding of the name.
+        let loop_binding = semantic.resolve_name(name);
+        loop_binding.is_some_and(used_elsewhere)
             || semantic
                 .current_scope()
                 .get_all(name.id.as_str())
-                .find(|&id| !semantic.binding(id).is_unbound())
-                .is_some_and(used_elsewhere)
+                .take_while(|&id| Some(id) != loop_binding)
+                .filter(|&id| !semantic.binding(id).is_unbound())
+                .any(used_elsewhere)
     }) {
         return;
     }

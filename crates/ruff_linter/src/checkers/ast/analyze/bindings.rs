@@ -1,6 +1,3 @@
-use ruff_text_size::Ranged;
-
-use crate::Fix;
 use crate::checkers::ast::Checker;
 use crate::codes::Rule;
 use crate::rules::{
@@ -48,29 +45,8 @@ pub(crate) fn bindings(checker: &Checker) {
                 );
             }
         }
-        if checker.is_rule_enabled(Rule::UnusedVariable) {
-            if binding.kind.is_bound_exception()
-                && binding.is_unused()
-                && !checker
-                    .settings()
-                    .dummy_variable_rgx
-                    .is_match(binding.name(checker.source()))
-            {
-                checker
-                    .report_diagnostic(
-                        pyflakes::rules::UnusedVariable {
-                            name: binding.name(checker.source()).to_string(),
-                        },
-                        binding.range(),
-                    )
-                    .try_set_fix(|| {
-                        pyflakes::fixes::remove_exception_handler_assignment(
-                            binding,
-                            checker.source_tokens(),
-                        )
-                        .map(Fix::safe_edit)
-                    });
-            }
+        if checker.is_rule_enabled(Rule::UnusedVariable) && binding.kind.is_bound_exception() {
+            pyflakes::rules::unused_exception_target(checker, binding_id, binding);
         }
         if checker.is_rule_enabled(Rule::InvalidAllFormat) {
             pylint::rules::invalid_all_format(checker, binding);

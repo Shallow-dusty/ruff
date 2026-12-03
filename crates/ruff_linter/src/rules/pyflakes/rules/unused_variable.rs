@@ -1,11 +1,13 @@
 use itertools::Itertools;
 
 use ruff_macros::{ViolationMetadata, derive_message_formats};
-use ruff_python_ast::helpers::contains_effect;
+use ruff_python_ast::helpers::{contains_effect, is_stub_body};
 use ruff_python_ast::token::parenthesized_range;
 use ruff_python_ast::token::{TokenKind, Tokens};
-use ruff_python_ast::{self as ast, Stmt};
-use ruff_python_semantic::Binding;
+use ruff_python_ast::{self as ast, ExceptHandler, Stmt};
+use ruff_python_semantic::{
+    Binding, BindingId, BindingKind, GeneratorKind, ScopeId, ScopeKind, SemanticModel,
+};
 use ruff_text_size::{Ranged, TextRange, TextSize};
 
 use crate::checkers::ast::Checker;
@@ -47,7 +49,9 @@ use crate::{Edit, Fix, FixAvailability, Violation};
 /// ## Fix safety
 ///
 /// This rule's fix is marked as unsafe because removing an unused variable assignment may
-/// delete comments that are attached to the assignment.
+/// delete comments that are attached to the assignment. Removing an exception
+/// target that shadows another binding is also unsafe: Python clears the target
+/// at the end of the handler, which can affect subsequent name lookups.
 ///
 /// ## See also
 ///
@@ -77,6 +81,117 @@ impl Violation for UnusedVariable {
         let UnusedVariable { name } = self;
         Some(format!("Remove assignment to unused variable `{name}`"))
     }
+}
+
+pub(crate) fn unused_exception_target(checker: &Checker, binding_id: BindingId, binding: &Binding) {
+    let name = binding.name(checker.source());
+    if binding.is_used() || checker.settings().dummy_variable_rgx.is_match(name) {
+        return;
+    }
+
+    let semantic = checker.semantic();
+    let scope = &semantic.scopes[binding.scope];
+    let handler = binding.statement(semantic).and_then(|stmt| {
+        stmt.as_try_stmt()?.handlers.iter().find_map(|handler| {
+            let ExceptHandler::ExceptHandler(handler) = handler;
+            (handler.name.as_ref()?.range() == binding.range()).then_some(handler)
+        })
+    });
+
+    if let Some(handler) = handler
+        && !is_stub_body(&handler.body)
+    {
+        let declared_scope = if binding.is_global() {
+            Some(ScopeId::global())
+        } else if binding.is_nonlocal() {
+            scope
+                .shadowed_bindings(binding_id)
+                .find_map(|id| match semantic.binding(id).kind {
+                    BindingKind::Nonlocal(_, scope_id) => Some(scope_id),
+                    _ => None,
+                })
+        } else {
+            None
+        };
+        if std::iter::once(binding.scope)
+            .chain(declared_scope)
+            .any(|scope_id| has_late_bound_load(semantic, scope_id, name, handler.range()))
+        {
+            return;
+        }
+    }
+
+    // Removing `as name` also removes the implicit deletion. Keep that behavior by default
+    // if the handler can overwrite another binding, or the local can mask an enclosing name.
+    let fix = if binding.is_global()
+        || binding.is_nonlocal()
+        || semantic.shadowed_binding(binding_id).is_some()
+        || scope.shadowed_bindings(binding_id).skip(1).any(|id| {
+            let binding = semantic.binding(id);
+            !binding.is_unbound() && !binding.kind.is_builtin()
+        }) {
+        Fix::unsafe_edit
+    } else {
+        Fix::safe_edit
+    };
+
+    checker
+        .report_diagnostic(
+            UnusedVariable {
+                name: name.to_string(),
+            },
+            binding.range(),
+        )
+        .try_set_fix(|| {
+            crate::rules::pyflakes::fixes::remove_exception_handler_assignment(
+                binding,
+                checker.source_tokens(),
+            )
+            .map(fix)
+        });
+}
+
+/// A callable can read the target while the handler is active, even if deferred traversal
+/// resolves the load to another binding of the same name. Earlier eager reads don't count.
+fn has_late_bound_load(
+    semantic: &SemanticModel,
+    scope_id: ScopeId,
+    name: &str,
+    handler_range: TextRange,
+) -> bool {
+    semantic.scopes[scope_id]
+        .get_all(name)
+        .flat_map(|id| semantic.binding(id).references())
+        .map(|id| semantic.reference(id))
+        .filter(|reference| reference.is_load() && reference.in_runtime_context())
+        .any(|reference| {
+            semantic
+                .scopes
+                .ancestor_ids(reference.scope_id())
+                .take_while(|&id| id != scope_id)
+                .any(|id| match semantic.scopes[id].kind {
+                    ScopeKind::Function(_)
+                    | ScopeKind::Generator {
+                        kind: GeneratorKind::Generator,
+                        ..
+                    } => true,
+                    ScopeKind::Lambda(lambda) => {
+                        handler_range.contains_range(lambda.range())
+                            || !reference.expression_id().is_some_and(|id| {
+                                semantic
+                                    .expressions(id)
+                                    .tuple_windows()
+                                    .any(|(expr, parent)| {
+                                        expr.range() == lambda.range()
+                                            && parent.as_call_expr().is_some_and(|call| {
+                                                std::ptr::eq(expr, call.func.as_ref())
+                                            })
+                                    })
+                            })
+                    }
+                    _ => false,
+                })
+        })
 }
 
 /// Return the [`TextRange`] of the token before the next match of the predicate

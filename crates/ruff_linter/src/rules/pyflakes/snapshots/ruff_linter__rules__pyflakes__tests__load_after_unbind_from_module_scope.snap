@@ -17,6 +17,7 @@ help: Remove assignment to unused variable `x`
 7 +     except ValueError:
 8 |         pass
   |
+note: This is an unsafe fix and may change runtime behavior
 
 F823 Local variable `x` referenced before assignment
   --> <filename>:11:11

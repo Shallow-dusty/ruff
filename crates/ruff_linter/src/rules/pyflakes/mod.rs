@@ -213,6 +213,37 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn unused_exception_target_fix_safety() {
+        let diagnostics = test_snippet(
+            r#"
+cleared = "original"
+print(cleared)
+try:
+    raise ValueError
+except ValueError as cleared:
+    pass
+try:
+    print(cleared)
+except NameError:
+    print("cleared")
+
+try:
+    pass
+except ValueError as unused:
+    pass
+"#,
+            &LinterSettings::for_rule(Rule::UnusedVariable),
+        );
+        assert_eq!(
+            diagnostics
+                .iter()
+                .map(|diagnostic| diagnostic.fix().map(Fix::applicability))
+                .collect::<Vec<_>>(),
+            [Some(Applicability::Unsafe), Some(Applicability::Safe)],
+        );
+    }
+
     #[test_case(Rule::UndefinedName, Path::new("F821_29.py"))]
     fn rules_with_flake8_type_checking_settings_enabled(
         rule_code: Rule,

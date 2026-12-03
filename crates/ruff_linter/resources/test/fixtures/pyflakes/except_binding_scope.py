@@ -163,3 +163,70 @@ except Exception as len:
     pass
 print(len)
 del len
+
+
+def immediate_closure():
+    error = "old"
+    print(error)
+    try:
+        raise ValueError("caught")
+    except ValueError as error:
+        print((lambda: error)())
+
+
+def immediate_closure_before_handler():
+    error = "old"
+    print((lambda: error)())
+    try:
+        raise ValueError("caught")
+    except ValueError as error:
+        print("ignored")
+
+
+def read_module_exception():
+    return module_exception
+
+
+module_exception = "previous"
+print(module_exception)
+try:
+    raise ValueError("caught")
+except ValueError as module_exception:
+    print(read_module_exception())
+
+
+def global_target():
+    global module_exception
+    try:
+        raise ValueError("caught")
+    except ValueError as module_exception:
+        print(read_module_exception())
+
+
+def nonlocal_target():
+    error = "old"
+
+    def read_error():
+        return error
+
+    def handler():
+        nonlocal error
+        try:
+            raise ValueError("caught")
+        except ValueError as error:
+            print(read_error())
+
+    handler()
+
+
+# Removing the unused target must not make the erased binding survive by default.
+cleared = "original"
+print(cleared)
+try:
+    raise ValueError
+except ValueError as cleared:
+    pass
+try:
+    print(cleared)
+except NameError:
+    print("cleared")

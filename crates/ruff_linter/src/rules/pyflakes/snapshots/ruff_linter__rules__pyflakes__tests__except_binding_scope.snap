@@ -18,6 +18,7 @@ help: Remove assignment to unused variable `e`
 8 + except Exception:
 9 |     ...
   |
+note: This is an unsafe fix and may change runtime behavior
 
 F841 [*] Local variable `e` is assigned to but never used
   --> except_binding_scope.py:13:29
@@ -36,6 +37,7 @@ help: Remove assignment to unused variable `e`
 13 + except ZeroDivisionError:
 14 |     ...
    |
+note: This is an unsafe fix and may change runtime behavior
 
 F821 Undefined name `e`
   --> except_binding_scope.py:17:7
@@ -62,6 +64,7 @@ help: Remove assignment to unused variable `e`
 25 +     except Exception:
 26 |         ...
    |
+note: This is an unsafe fix and may change runtime behavior
 
 F841 [*] Local variable `e` is assigned to but never used
   --> except_binding_scope.py:30:33
@@ -80,6 +83,7 @@ help: Remove assignment to unused variable `e`
 30 +     except ZeroDivisionError:
 31 |         ...
    |
+note: This is an unsafe fix and may change runtime behavior
 
 F821 Undefined name `e`
   --> except_binding_scope.py:34:11
@@ -106,6 +110,7 @@ help: Remove assignment to unused variable `e`
 41 +     except Exception:
 42 |         pass
    |
+note: This is an unsafe fix and may change runtime behavior
 
 F841 [*] Local variable `e` is assigned to but never used
   --> except_binding_scope.py:51:25
@@ -124,6 +129,7 @@ help: Remove assignment to unused variable `e`
 51 +     except Exception:
 52 |         pass
    |
+note: This is an unsafe fix and may change runtime behavior
 
 F841 [*] Local variable `e` is assigned to but never used
   --> except_binding_scope.py:59:25
@@ -142,6 +148,7 @@ help: Remove assignment to unused variable `e`
 59 +     except Exception:
 60 |         pass
    |
+note: This is an unsafe fix and may change runtime behavior
 
 F821 Undefined name `e`
   --> except_binding_scope.py:61:11
@@ -178,6 +185,7 @@ help: Remove assignment to unused variable `module_name`
 71 +     except Exception:
 72 |         pass
    |
+note: This is an unsafe fix and may change runtime behavior
 
 F821 Undefined name `module_name`
   --> except_binding_scope.py:73:9
@@ -204,6 +212,7 @@ help: Remove assignment to unused variable `enclosing_name`
 83 +         except Exception:
 84 |             pass
    |
+note: This is an unsafe fix and may change runtime behavior
 
 F821 Undefined name `enclosing_name`
   --> except_binding_scope.py:85:13
@@ -229,6 +238,7 @@ help: Remove assignment to unused variable `e`
 93 +     except TypeError:
 94 |         pass
    |
+note: This is an unsafe fix and may change runtime behavior
 
 F841 [*] Local variable `e` is assigned to but never used
    --> except_binding_scope.py:104:29
@@ -247,6 +257,7 @@ help: Remove assignment to unused variable `e`
 104 +         except TypeError:
 105 |             pass
     |
+note: This is an unsafe fix and may change runtime behavior
 
 F841 [*] Local variable `module_name` is assigned to but never used
    --> except_binding_scope.py:114:26
@@ -265,6 +276,7 @@ help: Remove assignment to unused variable `module_name`
 114 +     except ValueError:
 115 |         pass
     |
+note: This is an unsafe fix and may change runtime behavior
 
 F841 [*] Local variable `module_name` is assigned to but never used
    --> except_binding_scope.py:118:25
@@ -283,6 +295,7 @@ help: Remove assignment to unused variable `module_name`
 118 +     except TypeError:
 119 |         pass
     |
+note: This is an unsafe fix and may change runtime behavior
 
 F821 Undefined name `module_name`
    --> except_binding_scope.py:121:11
@@ -309,6 +322,7 @@ help: Remove assignment to unused variable `e`
 132 +         except ValueError:
 133 |             pass
     |
+note: This is an unsafe fix and may change runtime behavior
 
 F841 [*] Local variable `e` is assigned to but never used
    --> except_binding_scope.py:136:29
@@ -327,6 +341,7 @@ help: Remove assignment to unused variable `e`
 136 +         except TypeError:
 137 |             pass
     |
+note: This is an unsafe fix and may change runtime behavior
 
 F821 Undefined name `e`
    --> except_binding_scope.py:139:15
@@ -353,6 +368,7 @@ help: Remove assignment to unused variable `module_name`
 150 +         except ValueError:
 151 |             pass
     |
+note: This is an unsafe fix and may change runtime behavior
 
 F841 [*] Local variable `e` is assigned to but never used
    --> except_binding_scope.py:152:29
@@ -371,6 +387,7 @@ help: Remove assignment to unused variable `e`
 152 +         except TypeError:
 153 |             pass
     |
+note: This is an unsafe fix and may change runtime behavior
 
 F841 [*] Local variable `len` is assigned to but never used
    --> except_binding_scope.py:162:21
@@ -397,3 +414,40 @@ F821 Undefined name `len`. Consider specifying `requires-python = ">= 3.0"` or `
 164 | print(len)
 165 | del len
     |     ^^^
+
+F841 [*] Local variable `error` is assigned to but never used
+   --> except_binding_scope.py:182:26
+    |
+180 |     try:
+181 |         raise ValueError("caught")
+182 |     except ValueError as error:
+    |                          ^^^^^
+183 |         print("ignored")
+    |
+help: Remove assignment to unused variable `error`
+    |
+181 |         raise ValueError("caught")
+    -     except ValueError as error:
+182 +     except ValueError:
+183 |         print("ignored")
+    |
+note: This is an unsafe fix and may change runtime behavior
+
+F841 [*] Local variable `cleared` is assigned to but never used
+   --> except_binding_scope.py:227:22
+    |
+225 | try:
+226 |     raise ValueError
+227 | except ValueError as cleared:
+    |                      ^^^^^^^
+228 |     pass
+229 | try:
+    |
+help: Remove assignment to unused variable `cleared`
+    |
+226 |     raise ValueError
+    - except ValueError as cleared:
+227 + except ValueError:
+228 |     pass
+    |
+note: This is an unsafe fix and may change runtime behavior
