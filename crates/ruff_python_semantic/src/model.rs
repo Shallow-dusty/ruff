@@ -481,77 +481,52 @@ impl<'a> SemanticModel<'a> {
         }
     }
 
-    /// Resolve a `load` reference to an [`ast::ExprName`].
-    pub fn resolve_load(&mut self, name: &'a ast::ExprName) -> ReadResult {
-        // PEP 563 indicates that if a forward reference can be resolved in the module scope, we
-        // should prefer it over local resolutions.
-        if self.in_forward_reference() {
-            if let Some(binding_id) = self.scopes.global().get(name.id.as_str()) {
-                if !self.bindings[binding_id].is_unbound() {
-                    // Mark the binding as used.
-                    let reference_id = self.resolved_references.push(
-                        ScopeId::global(),
-                        self.node_id,
-                        ExprContext::Load,
-                        self.flags,
-                        name.range,
-                    );
-                    self.bindings[binding_id].references.push(reference_id);
+    /// Returns the preferred module binding for a forward reference, if any.
+    fn forward_reference_global(&self, symbol: &str, scope_id: ScopeId) -> Option<BindingId> {
+        let global = self.scopes.global().get(symbol)?;
+        if self.bindings[global].is_unbound() {
+            return None;
+        }
 
-                    // Mark any submodule aliases as used.
-                    if let Some(binding_id) =
-                        self.resolve_submodule(name.id.as_str(), ScopeId::global(), binding_id)
-                    {
-                        let reference_id = self.resolved_references.push(
-                            ScopeId::global(),
-                            self.node_id,
-                            ExprContext::Load,
-                            self.flags,
-                            name.range,
-                        );
-                        self.bindings[binding_id].references.push(reference_id);
-                    }
-
-                    self.resolved_names.insert(name.into(), binding_id);
-                    return ReadResult::Resolved(binding_id);
+        // Retain the module-first lookup used for stringified annotations (PEP 563),
+        // except when it would hide a lexically visible type parameter (PEP 695).
+        // A nearer binding can still shadow that parameter.
+        for (_, scope_id) in self.scopes.visible_ancestor_ids(scope_id) {
+            if scope_id.is_global() {
+                break;
+            }
+            let scope = &self.scopes[scope_id];
+            if let Some(binding_id) = scope.get(symbol) {
+                match self.bindings[binding_id].kind {
+                    BindingKind::TypeParam => return None,
+                    // Bare annotations outside functions don't bind a value except in stubs.
+                    BindingKind::Annotation
+                        if !self.in_stub_file() && !scope.kind.is_function() => {}
+                    _ => break,
                 }
             }
         }
+        Some(global)
+    }
+
+    /// Resolve a `load` reference to an [`ast::ExprName`].
+    pub fn resolve_load(&mut self, name: &'a ast::ExprName) -> ReadResult {
+        if self.in_forward_reference()
+            && let Some(binding_id) = self.forward_reference_global(name.id.as_str(), self.scope_id)
+        {
+            self.add_global_reference(binding_id, ExprContext::Load, name.range);
+            if let Some(submodule_id) =
+                self.resolve_submodule(name.id.as_str(), ScopeId::global(), binding_id)
+            {
+                self.add_global_reference(submodule_id, ExprContext::Load, name.range);
+            }
+            self.resolved_names.insert(name.into(), binding_id);
+            return ReadResult::Resolved(binding_id);
+        }
 
         let mut import_starred = false;
-        let mut class_variables_visible = true;
-        for (index, scope_id) in self.scopes.ancestor_ids(self.scope_id).enumerate() {
+        for (index, scope_id) in self.scopes.visible_ancestor_ids(self.scope_id) {
             let scope = &self.scopes[scope_id];
-            if scope.kind.is_class() {
-                // Do not allow usages of class symbols unless it is the immediate parent
-                // (excluding type scopes), e.g.:
-                //
-                // ```python
-                // class Foo:
-                //      a = 0
-                //
-                //      b = a  # allowed
-                //      def c(self, arg=a):  # allowed
-                //          print(arg)
-                //
-                //      def d(self):
-                //          print(a)  # not allowed
-                // ```
-                if !class_variables_visible {
-                    continue;
-                }
-            }
-
-            // Allow class variables to be visible for an additional scope level
-            // when a type scope is seen — this covers the type scope present between
-            // function and class definitions and their parent class scope.
-            //
-            // Also allow an additional level beyond that to cover the implicit
-            // `__class__` closure created around methods and enclosing the type scope.
-            class_variables_visible = matches!(
-                (scope.kind, index),
-                (ScopeKind::Type, 0) | (ScopeKind::DunderClassCell, 1)
-            );
 
             if let Some(binding_id) = scope.get(name.id.as_str()) {
                 // Mark the binding as used.
@@ -861,27 +836,14 @@ impl<'a> SemanticModel<'a> {
         scope_id: ScopeId,
         in_forward_reference: bool,
     ) -> Symbol {
-        if in_forward_reference {
-            if let Some(binding_id) = self.scopes.global().get(symbol) {
-                if !self.bindings[binding_id].is_unbound() {
-                    return Symbol::Binding(binding_id);
-                }
-            }
+        if in_forward_reference
+            && let Some(binding_id) = self.forward_reference_global(symbol, scope_id)
+        {
+            return Symbol::Binding(binding_id);
         }
 
-        let mut class_variables_visible = true;
-        for (index, scope_id) in self.scopes.ancestor_ids(scope_id).enumerate() {
+        for (index, scope_id) in self.scopes.visible_ancestor_ids(scope_id) {
             let scope = &self.scopes[scope_id];
-            if scope.kind.is_class() {
-                if !class_variables_visible {
-                    continue;
-                }
-            }
-
-            class_variables_visible = matches!(
-                (scope.kind, index),
-                (ScopeKind::Type, 0) | (ScopeKind::DunderClassCell, 1)
-            );
 
             if let Some(binding_id) = scope.get(symbol) {
                 match self.bindings[binding_id].kind {
@@ -3243,5 +3205,133 @@ struct NameId(TextSize);
 impl From<&ast::ExprName> for NameId {
     fn from(name: &ast::ExprName) -> Self {
         Self(name.start())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use ruff_python_ast::{PySourceType, PythonVersion};
+    use ruff_python_parser::{parse_expression, parse_module};
+    use ruff_text_size::{Ranged, TextRange};
+    use test_case::test_case;
+
+    use crate::binding::{BindingFlags, BindingKind};
+    use crate::definition::{Module, ModuleKind, ModuleSource};
+    use crate::scope::{ScopeId, ScopeKind};
+
+    use super::{ReadResult, SemanticModel, SemanticModelFlags, Symbol};
+
+    #[test_case("test.pyi", PythonVersion::PY312, SemanticModelFlags::empty())]
+    #[test_case(
+        "test.py",
+        PythonVersion::PY312,
+        SemanticModelFlags::FUTURE_ANNOTATIONS
+    )]
+    #[test_case("test.py", PythonVersion::PY314, SemanticModelFlags::empty())]
+    #[test_case(
+        "test.py",
+        PythonVersion::PY312,
+        SemanticModelFlags::SIMPLE_STRING_TYPE_DEFINITION
+    )]
+    fn forward_reference_to_type_parameter(
+        filename: &str,
+        version: PythonVersion,
+        flags: SemanticModelFlags,
+    ) {
+        let path = Path::new(filename);
+        let parsed = parse_module("class C[_T]:\n    def method(self): ...").unwrap();
+        let class = parsed.suite()[0].as_class_def_stmt().unwrap();
+        let method = class.body[0].as_function_def_stmt().unwrap();
+        let parsed_name = parse_expression("_T").unwrap();
+        let name = parsed_name.expr().as_name_expr().unwrap();
+        let mut model = SemanticModel::new(
+            &[],
+            &[],
+            version,
+            PySourceType::from(path),
+            path,
+            Module {
+                kind: ModuleKind::Module,
+                source: ModuleSource::File(path),
+                python_ast: parsed.suite(),
+                name: None,
+            },
+        );
+
+        let global = model.push_binding(
+            "_T",
+            TextRange::default(),
+            BindingKind::Assignment,
+            BindingFlags::empty(),
+        );
+        model.current_scope_mut().add("_T", global);
+        model.push_scope(ScopeKind::Type);
+        let type_param = model.push_binding(
+            "_T",
+            TextRange::default(),
+            BindingKind::TypeParam,
+            BindingFlags::empty(),
+        );
+        model.current_scope_mut().add("_T", type_param);
+        let type_scope = model.scope_id;
+        model.push_scope(ScopeKind::Class(class));
+        let class_scope = model.scope_id;
+
+        model.flags |= flags | SemanticModelFlags::TYPING_ONLY_ANNOTATION;
+        if !flags.contains(SemanticModelFlags::SIMPLE_STRING_TYPE_DEFINITION) {
+            model.flags |= SemanticModelFlags::FUTURE_TYPE_DEFINITION;
+        }
+        assert!(model.in_forward_reference());
+
+        model.push_scope(ScopeKind::DunderClassCell);
+        model.push_scope(ScopeKind::Type);
+        let method_signature = model.scope_id;
+        model.push_scope(ScopeKind::Function(method));
+        let method_body = model.scope_id;
+
+        // The class's type parameter is visible in both the method signature and body.
+        let expected_scopes = [method_signature, method_body, class_scope, type_scope];
+        for scope in expected_scopes {
+            model.scope_id = scope;
+            assert_eq!(model.lookup_symbol("_T"), Symbol::Binding(type_param));
+            assert!(
+                matches!(model.resolve_load(name), ReadResult::Resolved(id) if id == type_param)
+            );
+            assert_eq!(model.resolve_name(name), Some(type_param));
+        }
+        assert!(model.binding(global).is_unused());
+        let scopes = model
+            .binding(type_param)
+            .references()
+            .map(|id| model.reference(id).scope_id())
+            .collect::<Vec<_>>();
+        assert_eq!(scopes, expected_scopes);
+
+        // A nearer ordinary binding hides the type parameter. For a forward reference that
+        // doesn't resolve to a type parameter, preserve the existing module-first lookup.
+        model.scope_id = class_scope;
+        let local = model.push_binding(
+            "_T",
+            name.range(),
+            BindingKind::Assignment,
+            BindingFlags::empty(),
+        );
+        model.current_scope_mut().add("_T", local);
+        assert_eq!(model.lookup_symbol("_T"), Symbol::Binding(global));
+        assert!(matches!(model.resolve_load(name), ReadResult::Resolved(id) if id == global));
+        assert_eq!(model.resolve_name(name), Some(global));
+        let global_reference = model.binding(global).references().next().unwrap();
+        assert_eq!(
+            model.reference(global_reference).scope_id(),
+            ScopeId::global()
+        );
+
+        // The class binding is visible to the method signature, but not to its body.
+        model.scope_id = method_signature;
+        assert_eq!(model.lookup_symbol("_T"), Symbol::Binding(global));
+        model.scope_id = method_body;
+        assert_eq!(model.lookup_symbol("_T"), Symbol::Binding(type_param));
     }
 }

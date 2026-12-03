@@ -281,6 +281,32 @@ impl<'a> Scopes<'a> {
         std::iter::successors(Some(scope_id), |&scope_id| self[scope_id].parent)
     }
 
+    /// Like [`Scopes::ancestor_ids`], but skips class scopes that are not visible to a name load.
+    pub(crate) fn visible_ancestor_ids(
+        &self,
+        scope_id: ScopeId,
+    ) -> impl Iterator<Item = (usize, ScopeId)> + '_ {
+        let mut class_variables_visible = true;
+        self.ancestor_ids(scope_id)
+            .enumerate()
+            .filter(move |&(index, scope_id)| {
+                let kind = self[scope_id].kind;
+                // Class members are visible in the class body and its immediate annotation
+                // scopes, but not in method bodies or more deeply nested scopes.
+                if kind.is_class() && !class_variables_visible {
+                    return false;
+                }
+
+                // Look through the type scope and the implicit `__class__` closure to the
+                // enclosing class scope when resolving annotations on a method signature.
+                class_variables_visible = matches!(
+                    (kind, index),
+                    (ScopeKind::Type, 0) | (ScopeKind::DunderClassCell, 1)
+                );
+                true
+            })
+    }
+
     /// Returns an iterator over all [`Scope`] ancestors, starting from the given [`ScopeId`].
     pub fn ancestors(&self, scope_id: ScopeId) -> impl Iterator<Item = &Scope<'a>> + '_ {
         std::iter::successors(Some(&self[scope_id]), |&scope| {

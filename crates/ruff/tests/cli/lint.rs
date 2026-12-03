@@ -4181,6 +4181,215 @@ def func(t: _T) -> _T:
     );
 }
 
+const PEP695_ANNOTATION_MODES: [(&str, &str, &str); 4] = [
+    ("test.pyi", "py312", ""),
+    ("test.py", "py312", "from __future__ import annotations\n\n"),
+    ("test.py", "py314", ""),
+    ("test.py", "py312", ""),
+];
+
+#[test]
+fn pep695_deferred_generic_rename() -> Result<()> {
+    let source = indoc! {r#"
+        from typing import TypeVar
+
+        _T = TypeVar("_T")
+
+        def f(x: _T, quoted: "_T") -> _T:
+            value: _T = x
+            return value
+
+        class C[_T]:
+            attr: _T
+            quoted: "_T"
+
+            def method(self, x: _T) -> "_T": ...
+
+            class Nested:
+                attr: _T
+
+            type Alias = tuple[_T, "_T"]
+
+        type Alias[_T] = tuple[_T, "_T"]
+        external: _T
+        "#};
+    let expected = indoc! {r#"
+        from typing import TypeVar
+
+        _T = TypeVar("_T")
+
+        def f[T](x: T, quoted: "T") -> T:
+            value: T = x
+            return value
+
+        class C[T]:
+            attr: T
+            quoted: "T"
+
+            def method(self, x: T) -> "T": ...
+
+            class Nested:
+                attr: T
+
+            type Alias = tuple[T, "T"]
+
+        type Alias[_T] = tuple[_T, "_T"]
+        external: _T
+        "#};
+
+    for (filename, version, prefix) in PEP695_ANNOTATION_MODES {
+        let test = CliTest::with_file(filename, &format!("{prefix}{source}"))?;
+        let expected = format!("{prefix}{expected}");
+        // Check the result of the combined fix and that another pass leaves it unchanged.
+        for select in ["--select=UP047,UP049", "--select=F821,UP047,UP049"] {
+            let output = test
+                .check_command()
+                .args([
+                    "--isolated",
+                    select,
+                    "--target-version",
+                    version,
+                    "--unsafe-fixes",
+                    "--fix",
+                    filename,
+                ])
+                .output()?;
+            assert!(
+                output.status.success(),
+                "{filename} ({version}, {prefix:?}): {output:?}"
+            );
+            assert_eq!(
+                test.read_file(filename)?,
+                expected,
+                "{filename} ({version}, {prefix:?})",
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn pep695_deferred_generic_cleanup() -> Result<()> {
+    let source = indoc! {r#"
+        from typing import TypeVar
+
+        _T = TypeVar("_T")
+        _A = TypeVar("_A")
+
+        def f(x: _T) -> _T: ...
+
+        type Alias[_A] = tuple[_A, "_A"]
+        "#};
+
+    for (filename, version, prefix) in PEP695_ANNOTATION_MODES {
+        let test = CliTest::with_file(filename, &format!("{prefix}{source}"))?;
+        let output = test
+            .check_command()
+            .args([
+                "--isolated",
+                "--select=F401,F821,PYI018,UP047,UP049",
+                "--target-version",
+                version,
+                "--unsafe-fixes",
+                "--fix",
+                filename,
+            ])
+            .output()?;
+        assert!(
+            output.status.success(),
+            "{filename} ({version}, {prefix:?}): {output:?}"
+        );
+        let fixed = test.read_file(filename)?;
+        assert_eq!(
+            fixed
+                .lines()
+                .filter(|line| !line.is_empty())
+                .collect::<Vec<_>>(),
+            prefix
+                .lines()
+                .filter(|line| !line.is_empty())
+                .chain([
+                    "def f[T](x: T) -> T: ...",
+                    r#"type Alias[_A] = tuple[_A, "_A"]"#,
+                ])
+                .collect::<Vec<_>>(),
+            "{filename} ({version}, {prefix:?})",
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn pep563_does_not_use_function_body_locals_in_signature() -> Result<()> {
+    let source = indoc! {r#"
+        from __future__ import annotations
+        from helpers import Widget
+
+        class Holder:
+            Widget = int
+            value: Widget
+
+            def method(self, arg: BodyOnly):
+                BodyOnly = str
+        "#};
+    let test = CliTest::with_file("test.py", source)?;
+    let output = test
+        .check_command()
+        .args([
+            "--isolated",
+            "--select=F401,F821",
+            "--target-version=py312",
+            "test.py",
+        ])
+        .output()?;
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let stdout = str::from_utf8(&output.stdout)?;
+    assert!(
+        stdout.contains("F821 Undefined name `BodyOnly`"),
+        "{stdout}"
+    );
+    assert!(!stdout.contains("F401"), "{stdout}");
+    Ok(())
+}
+
+#[test]
+fn pep695_deferred_generic_rename_without_applicable_fix() -> Result<()> {
+    let source = indoc! {r#"
+        from __future__ import annotations
+
+        _T = int
+
+        def complex_annotation[_T](x: "_" "T"): ...
+
+        def colliding_name[_T](x: _T):
+            T = str
+            value: _T
+
+        class Outer[T]:
+            def colliding_outer_name[_T](self, x: _T, y: T): ...
+        "#};
+    let test = CliTest::with_file("test.py", source)?;
+    let output = test
+        .check_command()
+        .args([
+            "--isolated",
+            "--select=UP049",
+            "--target-version=py312",
+            "--unsafe-fixes",
+            "--fix",
+            "test.py",
+        ])
+        .output()?;
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert_eq!(
+        str::from_utf8(&output.stdout)?.matches("UP049").count(),
+        3,
+        "{output:?}",
+    );
+    assert_eq!(test.read_file("test.py")?, source);
+    Ok(())
+}
+
 /// Test that `noqa` comments with rule codes
 /// 1. Get replaced with Ruff-specific suppression comments (RUF105)
 /// 2. Use human-readable rule names instead of codes (RUF106)
