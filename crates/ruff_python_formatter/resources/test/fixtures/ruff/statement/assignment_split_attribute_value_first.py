@@ -20,5 +20,22 @@ records[
 ].payload = default_payload
 records[request_id, version,].payload = default_payload
 
+# A split target may still need parentheses around the value, with or without a magic comma.
+cache[row, column,].estimated_delivery_window = ShippingDefaults.DEFAULT_DELIVERY_WINDOW_FOR_INTERNATIONAL_SHIPMENTS
+cache[deployment_group_identifier_for_international_shipping].estimated_delivery_window = ShippingDefaults.DEFAULT_DELIVERY_WINDOW_FOR_INTERNATIONAL_SHIPMENTS
+cache[deployment_group_identifier_for_international_shipping].estimated_delivery_window = lookup(very_long_international_shipping_window_identifier, other_shipping_window_identifier)
+
+# Keep the inner comment separate from the statement's directive.
+cache[row, column,].estimated_delivery_window = (
+    ShippingDefaults.DEFAULT_DELIVERY_WINDOW_FOR_INTERNATIONAL_SHIPMENTS  # fallback
+)  # type: ignore[assignment]
+
+# Keep the existing layout for string values.
+cache[row, column].estimated_delivery_window = "Default delivery window for international tracked parcels and letters"
+
+# Empty calls and synthetic parentheses on numeric receivers are not split points.
+make_record().field = UNSPLITTABLE_UNSPLITTABLE_UNSPLITTABLE_UNSPLITTABLE_UNSPLITTABLE_UNSPLITTABLE_CONFIGURATION_VALUE
+1 .real = PROTOCOL_PROTOCOL_PROTOCOL_PROTOCOL_PROTOCOL_PROTOCOL_PROTOCOL_PROTOCOL_CONSTANT
+
 # Preserve parentheses explicitly placed around the first target.
 (records[request_id].payload) = default_payload

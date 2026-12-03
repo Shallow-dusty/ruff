@@ -14,7 +14,7 @@ use crate::expression::parentheses::{
     NeedsParentheses, OptionalParentheses, Parentheses, Parenthesize, optional_parentheses,
 };
 use crate::expression::{
-    can_omit_optional_parentheses, has_own_parentheses, has_parentheses,
+    OwnParentheses, can_omit_optional_parentheses, has_own_parentheses, has_parentheses,
     maybe_parenthesize_expression,
 };
 use crate::other::interpolated_string::InterpolatedStringLayout;
@@ -73,16 +73,15 @@ impl FormatNodeRule<StmtAssign> for FormatStmtAssign {
         // Keep explicitly parenthesized first targets on the path that preserves those parentheses.
         else if (has_target_own_parentheses(first, f.context())
             || (is_split_assignment_value_first_enabled(f.context())
-                && first.is_attribute_expr()
-                && is_attribute_with_parenthesized_value(first, f.context())
-                // Keep the existing string layout for attribute targets. Right-to-left can
-                // join concatenated strings into one literal on the first pass, then drop the
-                // parentheses on the second pass when the attribute target has to split.
-                && StringLike::try_from(value.as_ref()).is_err()))
+                && use_value_first_for_attribute(first, value, item, f.context())))
             && !f.context().is_expression_parenthesized(first.into())
         {
             FormatStatementsLastExpression::RightToLeft {
-                before_operator: AnyBeforeOperator::Expression(first),
+                before_operator: if first.is_attribute_expr() {
+                    AnyBeforeOperator::FirstAttributeTarget(first)
+                } else {
+                    AnyBeforeOperator::Expression(first)
+                },
                 operator: AnyAssignmentOperator::Assign,
                 value,
                 statement: item.into(),
@@ -584,6 +583,8 @@ impl Format<PyFormatContext<'_>> for FormatStatementsLastExpression<'_> {
 
                 let comments = f.context().comments().clone();
                 let expression_comments = comments.leading_dangling_trailing(*value);
+                let first_attribute_target =
+                    matches!(before_operator, AnyBeforeOperator::FirstAttributeTarget(_));
 
                 // Don't inline comments for attribute and call expressions for black compatibility
                 let inline_comments = if should_inline_comments
@@ -632,6 +633,19 @@ impl Format<PyFormatContext<'_>> for FormatStatementsLastExpression<'_> {
                     && format_interpolated_string.is_none()
                     && last_target_breaks
                 {
+                    if first_attribute_target {
+                        return write!(
+                            f,
+                            [
+                                last_target,
+                                space(),
+                                operator,
+                                space(),
+                                Self::left_to_right(value, *statement)
+                            ]
+                        );
+                    }
+
                     return write!(
                         f,
                         [
@@ -714,8 +728,9 @@ impl Format<PyFormatContext<'_>> for FormatStatementsLastExpression<'_> {
                     )
                 });
 
-                // Fall back to parenthesizing (or splitting) the last target part if we can't make the value
-                // fit. Don't parenthesize the value to avoid unnecessary parentheses.
+                // Fall back to splitting the last target part if we can't keep the target flat.
+                // For a first attribute target, still try parentheses if the value does not fit
+                // after the split. The attribute suffix can take up much of the line.
                 //
                 // ```python
                 // a[
@@ -729,11 +744,26 @@ impl Format<PyFormatContext<'_>> for FormatStatementsLastExpression<'_> {
                             group(&last_target).should_expand(true),
                             space(),
                             operator,
-                            space(),
-                            format_value,
-                            inline_comments
+                            space()
                         ]
-                    )
+                    )?;
+
+                    if first_attribute_target {
+                        best_fitting![
+                            format_value,
+                            group(&format_value).should_expand(true),
+                            format_args![
+                                token("("),
+                                group(&soft_block_indent(&format_value)).should_expand(true),
+                                token(")")
+                            ],
+                            format_value
+                        ]
+                        .with_mode(BestFittingMode::AllLines)
+                        .fmt(f)
+                    } else {
+                        write!(f, [format_value, inline_comments])
+                    }
                 });
 
                 // For call expressions, prefer breaking after the call expression's opening parentheses
@@ -1253,12 +1283,14 @@ impl Format<PyFormatContext<'_>> for AnyAssignmentOperator {
 #[derive(Copy, Clone, Debug)]
 pub(super) enum AnyBeforeOperator<'a> {
     Expression(&'a Expr),
+    FirstAttributeTarget(&'a Expr),
     TypeParams(&'a TypeParams),
 }
 
 impl Format<PyFormatContext<'_>> for AnyBeforeOperator<'_> {
     fn fmt(&self, f: &mut Formatter<PyFormatContext<'_>>) -> FormatResult<()> {
         match self {
+            AnyBeforeOperator::FirstAttributeTarget(target) => target.format().fmt(f),
             AnyBeforeOperator::Expression(expression) => {
                 // Preserve parentheses around targets with comments.
                 if f.context().comments().has_leading(*expression)
@@ -1343,6 +1375,45 @@ pub(super) fn has_target_own_parentheses(target: &Expr, context: &PyFormatContex
 fn should_parenthesize_target(target: &Expr, context: &PyFormatContext) -> bool {
     !(has_target_own_parentheses(target, context)
         || is_attribute_with_parenthesized_value(target, context))
+}
+
+fn use_value_first_for_attribute(
+    target: &Expr,
+    value: &Expr,
+    statement: &StmtAssign,
+    context: &PyFormatContext,
+) -> bool {
+    let Expr::Attribute(attribute) = target else {
+        return false;
+    };
+
+    // Preserve the existing layout for strings (which can join on the first pass) and
+    // trailing comments (which can move between the statement and its value).
+    if StringLike::try_from(value).is_ok()
+        || context.comments().has_trailing(value)
+        || context.comments().has_trailing(statement)
+    {
+        return false;
+    }
+
+    // A call or subscript in the receiver gives the attribute a real split point. Do not use
+    // source-only parentheses as evidence: formatting can add them to a numeric receiver.
+    let mut receiver = attribute.value.as_ref();
+    loop {
+        match receiver {
+            Expr::Attribute(attribute) => receiver = &attribute.value,
+            Expr::Subscript(_) => return true,
+            Expr::Call(call) => {
+                if has_own_parentheses(receiver, context) == Some(OwnParentheses::NonEmpty)
+                    || context.comments().has_dangling(&call.arguments)
+                {
+                    return true;
+                }
+                receiver = &call.func;
+            }
+            _ => return false,
+        }
+    }
 }
 
 fn is_attribute_with_parenthesized_value(target: &Expr, context: &PyFormatContext) -> bool {
