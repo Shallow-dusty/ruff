@@ -4,9 +4,7 @@ use std::path::Path;
 use bitflags::bitflags;
 use rustc_hash::FxHashMap;
 
-use ruff_python_ast::helpers::{
-    from_relative_import, map_callable, map_subscript, resolve_imported_module_path,
-};
+use ruff_python_ast::helpers::{from_relative_import, map_subscript, resolve_imported_module_path};
 use ruff_python_ast::name::{QualifiedName, UnqualifiedName};
 use ruff_python_ast::{self as ast, Alias, Expr, ExprContext, PySourceType, PythonVersion, Stmt};
 use ruff_python_stdlib::builtins::{is_python_builtin, python_builtins, python_magic_globals};
@@ -521,16 +519,11 @@ impl<'a> SemanticModel<'a> {
             return None;
         }
 
-        let (scope_id, alternative) = if self.in_string_type_definition()
+        if self.in_string_type_definition()
             || (self.in_annotation() && self.flags.contains(SemanticModelFlags::FUTURE_ANNOTATIONS))
         {
             let global = self.scopes.global().get(symbol)?;
-            if self.in_deferred_type_alias_value() {
-                // A `type` statement retains its annotation scope. Unlike an assignment, it
-                // doesn't expose its right-hand side as a type argument to `get_type_hints`.
-                return None;
-            }
-            if self.in_annotation() {
+            if self.in_annotation() && !self.in_deferred_type_alias_value() {
                 // A lambda or comprehension inside an annotation does not change which
                 // function or class owns the annotation.
                 let owner = self.scopes.ancestor_ids(self.scope_id).find(|&id| {
@@ -542,55 +535,45 @@ impl<'a> SemanticModel<'a> {
                 match self.scopes[owner].kind {
                     ScopeKind::Function(_) => return None, // Local annotations aren't exposed.
                     ScopeKind::Type if owner == type_scope => return None,
-                    ScopeKind::Class(class)
-                        if self.scopes[owner].parent == Some(type_scope)
-                            && !self.class_copies_annotations_to_constructor(class) =>
-                    {
-                        return None;
-                    }
                     _ => {}
                 }
             }
-            // `get_type_hints` only receives the type parameters attached to its target.
-            // An enclosing generic's parameters can be absent, as can all type parameters
-            // when a string type is stored and used outside its defining scope.
-            (ScopeId::global(), global)
+            // `get_type_hints` receives the target's type parameters, not those from
+            // enclosing scopes. Class field annotations may be copied to a constructor or
+            // subclass, and strings in aliases may be evaluated outside the alias's scope.
+            return (!self.bindings[global].is_unbound()).then_some((ScopeId::global(), global));
         } else if self.target_version.defers_annotations()
             && self.in_future_type_definition()
             && self.in_annotation()
-            && self.current_scope().kind.is_type()
+            && matches!(
+                self.current_scope().kind,
+                ScopeKind::Class(_) | ScopeKind::Type
+            )
         {
-            // A method's Python 3.14 annotation function can resolve a name in the
-            // enclosing class namespace before falling back to the method's type parameter.
+            // A declaration in the class makes a Python 3.14 class or method annotation look
+            // in the class namespace. If the declaration has no value (e.g. `_T: int`), the
+            // resulting lookup can fall back to the module rather than the closure.
             let (_, scope_id) = self
                 .scopes
                 .visible_ancestor_ids(self.scope_id)
                 .find(|&(_, id)| self.scopes[id].kind.is_class())?;
-            (scope_id, self.scopes[scope_id].get(symbol)?)
-        } else {
-            return None;
-        };
-        (!self.bindings[alternative].is_unbound()).then_some((scope_id, alternative))
-    }
-
-    /// Generated constructors can reuse field annotations without the class's type parameters.
-    fn class_copies_annotations_to_constructor(&self, class: &ast::StmtClassDef) -> bool {
-        class.decorator_list.iter().any(|decorator| {
-            self.matches_qualified_name(
-                map_callable(&decorator.expression),
-                &["dataclasses", "dataclass"],
-            )
-        }) || class
-            .bases()
-            .iter()
-            .any(|base| self.match_typing_expr(base, "NamedTuple"))
+            return Some((scope_id, self.scopes[scope_id].get(symbol)?));
+        }
+        None
     }
 
     /// Return whether a bare annotation declares this name in a scope visible to a load.
     pub fn has_annotation_declaration_in_scope(&self, symbol: &str, scope_id: ScopeId) -> bool {
+        let deferred_class_namespace = self.target_version.defers_annotations()
+            && matches!(
+                self.scopes[scope_id].kind,
+                ScopeKind::Class(_) | ScopeKind::Type
+            );
         self.scopes.visible_ancestor_ids(scope_id).any(|(_, id)| {
             let scope = &self.scopes[id];
-            (scope.kind.is_function() || self.in_stub_file())
+            (scope.kind.is_function()
+                || self.in_stub_file()
+                || (deferred_class_namespace && scope.kind.is_class()))
                 && scope
                     .get(symbol)
                     .is_some_and(|binding| self.bindings[binding].kind.is_annotation())
@@ -649,25 +632,32 @@ impl<'a> SemanticModel<'a> {
                             // Keep both bindings used and prevent a rename of either one from
                             // changing the other interpretation of this annotation.
                             self.bindings[binding_id].flags |= BindingFlags::AMBIGUOUS_ANNOTATION;
-                            let submodule = self.resolve_submodule(
-                                name.id.as_str(),
-                                alternative_scope,
-                                alternative,
-                            );
-                            let alternative_reference = if alternative_scope.is_global() {
-                                self.resolved_references.push(
-                                    alternative_scope,
-                                    self.node_id,
-                                    ExprContext::Load,
-                                    self.flags,
-                                    name.range,
-                                )
-                            } else {
-                                reference_id
-                            };
-                            for id in std::iter::once(alternative).chain(submodule) {
-                                self.bindings[id].flags |= BindingFlags::AMBIGUOUS_ANNOTATION;
-                                self.bindings[id].references.push(alternative_reference);
+                            let module_fallback = (!alternative_scope.is_global())
+                                .then(|| self.scopes.global().get(name.id.as_str()))
+                                .flatten()
+                                .filter(|id| !self.bindings[*id].is_unbound())
+                                .map(|id| (ScopeId::global(), id));
+                            for (scope, alternative) in
+                                std::iter::once((alternative_scope, alternative))
+                                    .chain(module_fallback)
+                            {
+                                let submodule =
+                                    self.resolve_submodule(name.id.as_str(), scope, alternative);
+                                let alternative_reference = if scope.is_global() {
+                                    self.resolved_references.push(
+                                        scope,
+                                        self.node_id,
+                                        ExprContext::Load,
+                                        self.flags,
+                                        name.range,
+                                    )
+                                } else {
+                                    reference_id
+                                };
+                                for id in std::iter::once(alternative).chain(submodule) {
+                                    self.bindings[id].flags |= BindingFlags::AMBIGUOUS_ANNOTATION;
+                                    self.bindings[id].references.push(alternative_reference);
+                                }
                             }
                         }
                         self.resolved_names.insert(name.into(), binding_id);

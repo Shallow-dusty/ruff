@@ -4199,9 +4199,9 @@ fn pep695_deferred_generic_rename() -> Result<()> {
             value: _T = x
             return value
 
-        class C[_T]:
-            attr: _T
-            quoted: "_T"
+        class C[_Item]:
+            attr: _Item
+            quoted: "_Item"
 
         class Outer[_N]:
             def method(self, x: _N) -> "_N": ...
@@ -4223,9 +4223,9 @@ fn pep695_deferred_generic_rename() -> Result<()> {
             value: T = x
             return value
 
-        class C[T]:
-            attr: T
-            quoted: "T"
+        class C[Item]:
+            attr: Item
+            quoted: "Item"
 
         class Outer[N]:
             def method(self, x: N) -> "N": ...
@@ -4280,7 +4280,7 @@ fn pep695_deferred_generic_cleanup() -> Result<()> {
 
         def f(x: _T) -> _T: ...
 
-        type Alias[_A] = tuple[_A, "_A"]
+        type Alias[_A] = list[_A]
         "#};
 
     for (filename, version, prefix) in PEP695_ANNOTATION_MODES {
@@ -4310,10 +4310,7 @@ fn pep695_deferred_generic_cleanup() -> Result<()> {
             prefix
                 .lines()
                 .filter(|line| !line.is_empty())
-                .chain([
-                    "def f[T](x: T) -> T: ...",
-                    r#"type Alias[_A] = tuple[_A, "_A"]"#,
-                ])
+                .chain(["def f[T](x: T) -> T: ...", "type Alias[_A] = list[_A]",])
                 .collect::<Vec<_>>(),
             "{filename} ({version}, {prefix:?})",
         );
@@ -4459,13 +4456,52 @@ fn pep695_type_parameter_rename_avoids_deferred_annotation_conflicts() -> Result
                 def method[_G](self, x: _G) -> _G: ...
             "},
         ),
+        (
+            "test.py",
+            indoc! {"
+            from datetime import date as _Day
+
+            class Container:
+                _Day: bytes
+                def method[_Day](self, x: _Day) -> _Day: ...
+            "},
+        ),
+        (
+            "test.py",
+            indoc! {"
+            class Container:
+                Day: bytes
+                def method[_Day](self, x: _Day) -> _Day: ...
+            "},
+        ),
+        (
+            "test.py",
+            indoc! {"
+            from datetime import date as _Day
+
+            class Container[_Day]:
+                _Day: bytes
+                attr: _Day
+            "},
+        ),
+        (
+            "test.py",
+            indoc! {"
+            from datetime import date as _Day
+
+            class Container:
+                if False:
+                    _Day = bytes
+                def method[_Day](self, x: _Day) -> _Day: ...
+            "},
+        ),
     ] {
         let test = CliTest::with_file(filename, source)?;
         let output = test
             .check_command()
             .args([
                 "--isolated",
-                "--select=UP049",
+                "--select=F401,UP049",
                 "--target-version=py314",
                 "--fix",
                 "--unsafe-fixes",
@@ -4516,6 +4552,35 @@ fn pep695_stringified_types_can_escape_their_defining_scope() -> Result<()> {
             class Box[_Day]:
                 def method(self) -> Annotated[int, lambda: _Day]: ...
             "},
+        indoc! {"
+            from __future__ import annotations
+            from datetime import date as _Day
+            from typing import TypedDict
+
+            class Record[_Day](TypedDict):
+                when: _Day
+
+            class Log(Record[int]): ...
+            "},
+        indoc! {"
+            from __future__ import annotations
+            from dataclasses import dataclass
+            from datetime import date as _Day
+
+            class Box[_Day]:
+                value: _Day
+
+            Box = dataclass(Box)
+            "},
+        indoc! {r#"
+            from datetime import date as _Day
+            from typing import Optional
+
+            class Box[_Day]:
+                type Maybe = Optional["_Day"]
+
+            def f(x: Box.Maybe.__value__): ...
+            "#},
     ] {
         let test = CliTest::with_file("test.py", source)?;
         let output = test
