@@ -230,3 +230,91 @@ try:
     print(cleared)
 except NameError:
     print("cleared")
+
+
+def closure_after_handler(fail):
+    try:
+        if fail:
+            raise ValueError
+    except ValueError as error:
+        return "caught"
+    error = "later"
+
+    def read():
+        return error
+
+    return read()
+
+
+def closure_called_only_before_handler():
+    error = "before"
+
+    def read():
+        return error
+
+    print(read())
+    del read
+    try:
+        raise ValueError
+    except ValueError as error:
+        print("handler")
+
+
+annotation_target = "old"
+print(annotation_target)
+
+
+def annotated_argument(value: annotation_target):
+    pass
+
+
+try:
+    raise ValueError("caught")
+except ValueError as annotation_target:
+    print(annotated_argument.__annotations__["value"])
+
+
+alias_target = "old"
+print(alias_target)
+type Alias = alias_target
+try:
+    raise ValueError("caught")
+except ValueError as alias_target:
+    print(Alias.__value__)
+
+
+def closure_defined_but_not_called():
+    error = "old"
+    print(error)
+
+    def read():
+        return error
+
+    try:
+        raise ValueError
+    except ValueError as error:
+        print(read.__name__)
+
+
+def generator_advanced_in_handler():
+    error = "old"
+    print(error)
+    pending = (error for _ in [None])
+    try:
+        raise ValueError("caught")
+    except ValueError as error:
+        print(next(pending))
+
+
+class_annotation = "old"
+print(class_annotation)
+
+
+class AnnotatedClass:
+    value: class_annotation
+
+
+try:
+    raise ValueError("caught")
+except ValueError as class_annotation:
+    print(AnnotatedClass.__annotations__["value"])

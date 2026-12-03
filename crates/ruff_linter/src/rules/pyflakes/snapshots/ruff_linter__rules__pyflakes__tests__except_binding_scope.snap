@@ -451,3 +451,57 @@ help: Remove assignment to unused variable `cleared`
 228 |     pass
     |
 note: This is an unsafe fix and may change runtime behavior
+
+F841 [*] Local variable `error` is assigned to but never used
+   --> except_binding_scope.py:239:26
+    |
+237 |         if fail:
+238 |             raise ValueError
+239 |     except ValueError as error:
+    |                          ^^^^^
+240 |         return "caught"
+241 |     error = "later"
+    |
+help: Remove assignment to unused variable `error`
+    |
+238 |             raise ValueError
+    -     except ValueError as error:
+239 +     except ValueError:
+240 |         return "caught"
+    |
+
+F841 [*] Local variable `error` is assigned to but never used
+   --> except_binding_scope.py:259:26
+    |
+257 |     try:
+258 |         raise ValueError
+259 |     except ValueError as error:
+    |                          ^^^^^
+260 |         print("handler")
+    |
+help: Remove assignment to unused variable `error`
+    |
+258 |         raise ValueError
+    -     except ValueError as error:
+259 +     except ValueError:
+260 |         print("handler")
+    |
+note: This is an unsafe fix and may change runtime behavior
+
+F841 [*] Local variable `error` is assigned to but never used
+   --> except_binding_scope.py:295:26
+    |
+293 |     try:
+294 |         raise ValueError
+295 |     except ValueError as error:
+    |                          ^^^^^
+296 |         print(read.__name__)
+    |
+help: Remove assignment to unused variable `error`
+    |
+294 |         raise ValueError
+    -     except ValueError as error:
+295 +     except ValueError:
+296 |         print(read.__name__)
+    |
+note: This is an unsafe fix and may change runtime behavior

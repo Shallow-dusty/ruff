@@ -207,10 +207,57 @@ mod tests {
                 Rule::UndefinedName,
                 Rule::UndefinedLocal,
                 Rule::UnusedVariable,
-            ]),
+            ])
+            .with_target_version(ruff_python_ast::PythonVersion::PY315),
         )?;
         assert_diagnostics!(diagnostics);
         Ok(())
+    }
+
+    #[test_case(ruff_python_ast::PythonVersion::PY313, "", true)]
+    #[test_case(ruff_python_ast::PythonVersion::PY315, "", false)]
+    #[test_case(
+        ruff_python_ast::PythonVersion::PY315,
+        "from __future__ import annotations",
+        true
+    )]
+    fn unused_exception_target_annotation(
+        version: ruff_python_ast::PythonVersion,
+        prefix: &str,
+        unused: bool,
+    ) {
+        let diagnostics = test_snippet(
+            &format!(
+                "{prefix}\n{}",
+                r#"
+error = "old"
+print(error)
+def f(value: error):
+    pass
+try:
+    raise ValueError
+except ValueError as error:
+    print(f.__annotations__)
+"#,
+            ),
+            &LinterSettings::for_rule(Rule::UnusedVariable).with_target_version(version),
+        );
+        assert_eq!(diagnostics.len(), usize::from(unused));
+    }
+
+    #[test]
+    fn unused_exception_target_immediate_lambda_without_prior_binding() {
+        let diagnostics = test_snippet(
+            r#"
+def f():
+    try:
+        raise ValueError
+    except ValueError as error:
+        print((lambda: error)())
+"#,
+            &LinterSettings::for_rule(Rule::UnusedVariable),
+        );
+        assert!(diagnostics.is_empty());
     }
 
     #[test]

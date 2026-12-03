@@ -1,3 +1,6 @@
+use ruff_python_semantic::BindingKind;
+use rustc_hash::FxHashMap;
+
 use crate::checkers::ast::Checker;
 use crate::codes::Rule;
 use crate::rules::{
@@ -28,6 +31,8 @@ pub(crate) fn bindings(checker: &Checker) {
         return;
     }
 
+    let check_unused_exception_target = checker.is_rule_enabled(Rule::UnusedVariable);
+    let mut nonlocal_scopes = FxHashMap::default();
     for (binding_id, binding) in checker.semantic.bindings.iter_enumerated() {
         if checker.is_rule_enabled(Rule::UnnecessaryAssign) {
             if binding.kind.is_function_definition() {
@@ -45,8 +50,28 @@ pub(crate) fn bindings(checker: &Checker) {
                 );
             }
         }
-        if checker.is_rule_enabled(Rule::UnusedVariable) && binding.kind.is_bound_exception() {
-            pyflakes::rules::unused_exception_target(checker, binding_id, binding);
+        if check_unused_exception_target {
+            match binding.kind {
+                BindingKind::Nonlocal(_, scope) => {
+                    nonlocal_scopes.insert((binding.scope, binding.name(checker.source())), scope);
+                }
+                BindingKind::BoundException => {
+                    let nonlocal_scope = if binding.is_nonlocal() {
+                        nonlocal_scopes
+                            .get(&(binding.scope, binding.name(checker.source())))
+                            .copied()
+                    } else {
+                        None
+                    };
+                    pyflakes::rules::unused_exception_target(
+                        checker,
+                        binding_id,
+                        binding,
+                        nonlocal_scope,
+                    );
+                }
+                _ => {}
+            }
         }
         if checker.is_rule_enabled(Rule::InvalidAllFormat) {
             pylint::rules::invalid_all_format(checker, binding);

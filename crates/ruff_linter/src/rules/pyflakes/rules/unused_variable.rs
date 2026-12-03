@@ -1,13 +1,14 @@
 use itertools::Itertools;
+use rustc_hash::FxHashSet;
 
 use ruff_macros::{ViolationMetadata, derive_message_formats};
 use ruff_python_ast::helpers::{contains_effect, is_stub_body};
 use ruff_python_ast::token::parenthesized_range;
 use ruff_python_ast::token::{TokenKind, Tokens};
-use ruff_python_ast::{self as ast, ExceptHandler, Stmt};
-use ruff_python_semantic::{
-    Binding, BindingId, BindingKind, GeneratorKind, ScopeId, ScopeKind, SemanticModel,
-};
+use ruff_python_ast::visitor::{Visitor, walk_expr, walk_stmt};
+use ruff_python_ast::{self as ast, AnyParameterRef, ExceptHandler, Expr, Stmt};
+use ruff_python_semantic::analyze::typing::find_binding_value;
+use ruff_python_semantic::{Binding, BindingId, BindingKind, ScopeId, SemanticModel};
 use ruff_text_size::{Ranged, TextRange, TextSize};
 
 use crate::checkers::ast::Checker;
@@ -83,7 +84,12 @@ impl Violation for UnusedVariable {
     }
 }
 
-pub(crate) fn unused_exception_target(checker: &Checker, binding_id: BindingId, binding: &Binding) {
+pub(crate) fn unused_exception_target(
+    checker: &Checker,
+    binding_id: BindingId,
+    binding: &Binding,
+    nonlocal_scope: Option<ScopeId>,
+) {
     let name = binding.name(checker.source());
     if binding.is_used() || checker.settings().dummy_variable_rgx.is_match(name) {
         return;
@@ -92,31 +98,43 @@ pub(crate) fn unused_exception_target(checker: &Checker, binding_id: BindingId, 
     let semantic = checker.semantic();
     let scope = &semantic.scopes[binding.scope];
     let handler = binding.statement(semantic).and_then(|stmt| {
-        stmt.as_try_stmt()?.handlers.iter().find_map(|handler| {
-            let ExceptHandler::ExceptHandler(handler) = handler;
-            (handler.name.as_ref()?.range() == binding.range()).then_some(handler)
-        })
+        let handlers = &stmt.as_try_stmt()?.handlers;
+        let index = handlers.partition_point(|handler| handler.end() <= binding.start());
+        let ExceptHandler::ExceptHandler(handler) = handlers.get(index)?;
+        (handler.name.as_ref()?.range() == binding.range()).then_some(handler)
     });
 
     if let Some(handler) = handler
         && !is_stub_body(&handler.body)
     {
-        let declared_scope = if binding.is_global() {
-            Some(ScopeId::global())
-        } else if binding.is_nonlocal() {
-            scope
-                .shadowed_bindings(binding_id)
-                .find_map(|id| match semantic.binding(id).kind {
-                    BindingKind::Nonlocal(_, scope_id) => Some(scope_id),
-                    _ => None,
-                })
+        let target_scope = if binding.is_global() {
+            ScopeId::global()
         } else {
-            None
+            nonlocal_scope.unwrap_or(binding.scope)
         };
-        if std::iter::once(binding.scope)
-            .chain(declared_scope)
-            .any(|scope_id| has_late_bound_load(semantic, scope_id, name, handler.range()))
-        {
+
+        let mut loads = ExceptionTargetLoads {
+            semantic,
+            name,
+            target_scope,
+            defer_annotations: checker.target_version().defers_annotations()
+                && !semantic.future_annotations_or_stub(),
+            in_deferred_code: false,
+            found: false,
+            seen: FxHashSet::default(),
+            pending: Vec::new(),
+        };
+        loads.visit_body(&handler.body);
+        loads.in_deferred_code = true;
+        while !loads.found {
+            match loads.pending.pop() {
+                Some(Evaluation::Body(body)) => loads.visit_body(body),
+                Some(Evaluation::Expression(expr)) => loads.visit_expr(expr),
+                Some(Evaluation::Generator(generator)) => loads.visit_generator_body(generator),
+                None => break,
+            }
+        }
+        if loads.found {
             return;
         }
     }
@@ -126,9 +144,11 @@ pub(crate) fn unused_exception_target(checker: &Checker, binding_id: BindingId, 
     let fix = if binding.is_global()
         || binding.is_nonlocal()
         || semantic.shadowed_binding(binding_id).is_some()
-        || scope.shadowed_bindings(binding_id).skip(1).any(|id| {
+        || scope.shadowed_binding(binding_id).is_some_and(|id| {
             let binding = semantic.binding(id);
-            !binding.is_unbound() && !binding.kind.is_builtin()
+            // Deletion and exception cleanup both follow an earlier binding. That
+            // binding can still be live along a path that skipped the deletion.
+            !binding.kind.is_builtin()
         }) {
         Fix::unsafe_edit
     } else {
@@ -151,47 +171,215 @@ pub(crate) fn unused_exception_target(checker: &Checker, binding_id: BindingId, 
         });
 }
 
-/// A callable can read the target while the handler is active, even if deferred traversal
-/// resolves the load to another binding of the same name. Earlier eager reads don't count.
-fn has_late_bound_load(
-    semantic: &SemanticModel,
-    scope_id: ScopeId,
-    name: &str,
-    handler_range: TextRange,
-) -> bool {
-    semantic.scopes[scope_id]
-        .get_all(name)
-        .flat_map(|id| semantic.binding(id).references())
-        .map(|id| semantic.reference(id))
-        .filter(|reference| reference.is_load() && reference.in_runtime_context())
-        .any(|reference| {
-            semantic
-                .scopes
-                .ancestor_ids(reference.scope_id())
-                .take_while(|&id| id != scope_id)
-                .any(|id| match semantic.scopes[id].kind {
-                    ScopeKind::Function(_)
-                    | ScopeKind::Generator {
-                        kind: GeneratorKind::Generator,
-                        ..
-                    } => true,
-                    ScopeKind::Lambda(lambda) => {
-                        handler_range.contains_range(lambda.range())
-                            || !reference.expression_id().is_some_and(|id| {
-                                semantic
-                                    .expressions(id)
-                                    .tuple_windows()
-                                    .any(|(expr, parent)| {
-                                        expr.range() == lambda.range()
-                                            && parent.as_call_expr().is_some_and(|call| {
-                                                std::ptr::eq(expr, call.func.as_ref())
-                                            })
-                                    })
-                            })
+enum Evaluation<'a> {
+    Body(&'a [Stmt]),
+    Expression(&'a Expr),
+    Generator(&'a ast::ExprGenerator),
+}
+
+/// Find late-bound reads reached from the handler body. Resolving a deferred read normally
+/// finds another binding in the same scope, because the exception target has already been
+/// cleared. Start at the evaluation site instead: defining a function, annotation, or type
+/// alias does not evaluate its body or value.
+struct ExceptionTargetLoads<'a> {
+    semantic: &'a SemanticModel<'a>,
+    name: &'a str,
+    target_scope: ScopeId,
+    defer_annotations: bool,
+    in_deferred_code: bool,
+    found: bool,
+    seen: FxHashSet<(BindingId, EvaluationKind)>,
+    pending: Vec<Evaluation<'a>>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum EvaluationKind {
+    Call,
+    Annotations,
+    AliasValue,
+    Iteration,
+}
+
+impl<'a> ExceptionTargetLoads<'a> {
+    fn evaluate(&mut self, expr: &'a Expr, kind: EvaluationKind) {
+        let mut expr = expr;
+        while let Expr::Name(name) = expr {
+            let Some(id) = self.semantic.resolve_name(name) else {
+                return;
+            };
+            if !self.seen.insert((id, kind)) {
+                return;
+            }
+            let binding = self.semantic.binding(id);
+            match (kind, binding.statement(self.semantic)) {
+                (EvaluationKind::Call, Some(Stmt::FunctionDef(function)))
+                    if binding.kind.is_function_definition() && !function.is_async =>
+                {
+                    self.pending.push(Evaluation::Body(&function.body));
+                    return;
+                }
+                (EvaluationKind::Annotations, Some(Stmt::FunctionDef(function)))
+                    if binding.kind.is_function_definition() && self.defer_annotations =>
+                {
+                    self.pending.extend(
+                        function
+                            .parameters
+                            .iter()
+                            .filter_map(AnyParameterRef::annotation)
+                            .chain(function.returns.as_deref())
+                            .map(Evaluation::Expression),
+                    );
+                    return;
+                }
+                (EvaluationKind::Annotations, Some(Stmt::ClassDef(class)))
+                    if self.defer_annotations
+                        && matches!(binding.kind, BindingKind::ClassDefinition(_)) =>
+                {
+                    self.pending.extend(
+                        class
+                            .body
+                            .iter()
+                            .filter_map(Stmt::as_ann_assign_stmt)
+                            .filter(|stmt| stmt.simple)
+                            .map(|stmt| Evaluation::Expression(&stmt.annotation)),
+                    );
+                    return;
+                }
+                (EvaluationKind::AliasValue, Some(Stmt::TypeAlias(alias))) => {
+                    self.pending.push(Evaluation::Expression(&alias.value));
+                    return;
+                }
+                _ => {}
+            }
+            let Some(value) = find_binding_value(binding, self.semantic) else {
+                return;
+            };
+            expr = value;
+        }
+        match (kind, expr) {
+            (EvaluationKind::Call, Expr::Lambda(lambda)) => {
+                self.pending.push(Evaluation::Expression(&lambda.body));
+            }
+            (EvaluationKind::Iteration, Expr::Generator(generator)) => {
+                self.pending.push(Evaluation::Generator(generator));
+            }
+            _ => {}
+        }
+    }
+
+    fn reads_target(&self, name: &ast::ExprName) -> bool {
+        if let Some(id) = self.semantic.resolve_name(name) {
+            let binding = self.semantic.binding(id);
+            return if binding.is_global() {
+                self.target_scope.is_global()
+            } else {
+                binding.scope == self.target_scope
+            };
+        }
+        // Without a prior value, the deferred load can resolve to the cleanup marker.
+        // Ruff records that reference but does not resolve the name to a live binding.
+        self.semantic.scopes[self.target_scope]
+            .get(self.name)
+            .map(|id| self.semantic.binding(id))
+            .filter(|binding| matches!(binding.kind, BindingKind::UnboundException(None)))
+            .is_some_and(|binding| {
+                binding
+                    .references()
+                    .any(|id| self.semantic.reference(id).range() == name.range)
+            })
+    }
+
+    fn visit_generator_body(&mut self, generator: &'a ast::ExprGenerator) {
+        if let Some((first, rest)) = generator.generators.split_first() {
+            // The first iterable was evaluated when the generator was created.
+            self.visit_expr(&first.target);
+            for condition in &first.ifs {
+                self.visit_expr(condition);
+            }
+            for comprehension in rest {
+                self.visit_comprehension(comprehension);
+            }
+        }
+        self.visit_expr(&generator.elt);
+    }
+}
+
+impl<'a> Visitor<'a> for ExceptionTargetLoads<'a> {
+    fn visit_stmt(&mut self, stmt: &'a Stmt) {
+        if self.found {
+            return;
+        }
+        match stmt {
+            Stmt::FunctionDef(function) => {
+                for decorator in &function.decorator_list {
+                    self.visit_decorator(decorator);
+                }
+                for parameter in &*function.parameters {
+                    if let Some(default) = parameter.default() {
+                        self.visit_expr(default);
                     }
-                    _ => false,
-                })
-        })
+                }
+            }
+            Stmt::TypeAlias(_) => {}
+            Stmt::For(for_stmt) => {
+                self.evaluate(&for_stmt.iter, EvaluationKind::Iteration);
+                walk_stmt(self, stmt);
+            }
+            _ => walk_stmt(self, stmt),
+        }
+    }
+
+    fn visit_annotation(&mut self, _expr: &'a Expr) {}
+
+    fn visit_expr(&mut self, expr: &'a Expr) {
+        if self.found {
+            return;
+        }
+        match expr {
+            Expr::Name(name)
+                if self.in_deferred_code && name.ctx.is_load() && name.id == self.name =>
+            {
+                self.found = self.reads_target(name);
+            }
+            Expr::Call(call) => {
+                self.evaluate(&call.func, EvaluationKind::Call);
+                if let [arg, ..] = call.arguments.args.as_ref()
+                    && let Expr::Name(name) = call.func.as_ref()
+                    && name.id == "next"
+                    && self
+                        .semantic
+                        .resolve_name(name)
+                        .is_some_and(|id| self.semantic.binding(id).kind.is_builtin())
+                {
+                    self.evaluate(arg, EvaluationKind::Iteration);
+                }
+                walk_expr(self, expr);
+            }
+            Expr::Attribute(attr) => {
+                match attr.attr.as_str() {
+                    "__annotations__" => self.evaluate(&attr.value, EvaluationKind::Annotations),
+                    "__value__" => self.evaluate(&attr.value, EvaluationKind::AliasValue),
+                    _ => {}
+                }
+                walk_expr(self, expr);
+            }
+            Expr::Lambda(lambda) => {
+                if let Some(parameters) = &lambda.parameters {
+                    for parameter in &**parameters {
+                        if let Some(default) = parameter.default() {
+                            self.visit_expr(default);
+                        }
+                    }
+                }
+            }
+            Expr::Generator(generator) => {
+                if let Some(first) = generator.generators.first() {
+                    self.visit_expr(&first.iter);
+                }
+            }
+            _ => walk_expr(self, expr),
+        }
+    }
 }
 
 /// Return the [`TextRange`] of the token before the next match of the predicate
