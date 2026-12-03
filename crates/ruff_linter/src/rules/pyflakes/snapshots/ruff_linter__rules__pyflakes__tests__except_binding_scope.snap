@@ -1,0 +1,399 @@
+---
+source: crates/ruff_linter/src/rules/pyflakes/mod.rs
+---
+F841 [*] Local variable `e` is assigned to but never used
+  --> except_binding_scope.py:8:21
+   |
+ 6 | try:
+ 7 |     0 / 1
+ 8 | except Exception as e:
+   |                     ^
+ 9 |     ...
+10 | print(e)
+   |
+help: Remove assignment to unused variable `e`
+  |
+7 |     0 / 1
+  - except Exception as e:
+8 + except Exception:
+9 |     ...
+  |
+
+F841 [*] Local variable `e` is assigned to but never used
+  --> except_binding_scope.py:13:29
+   |
+11 | try:
+12 |     1 / 0
+13 | except ZeroDivisionError as e:
+   |                             ^
+14 |     ...
+15 | print(e)
+   |
+help: Remove assignment to unused variable `e`
+   |
+12 |     1 / 0
+   - except ZeroDivisionError as e:
+13 + except ZeroDivisionError:
+14 |     ...
+   |
+
+F821 Undefined name `e`
+  --> except_binding_scope.py:17:7
+   |
+15 | print(e)
+16 | del e
+17 | print(e)  # The explicit deletion leaves no binding.
+   |       ^
+
+F841 [*] Local variable `e` is assigned to but never used
+  --> except_binding_scope.py:25:25
+   |
+23 |     try:
+24 |         0 / 1
+25 |     except Exception as e:
+   |                         ^
+26 |         ...
+27 |     print(e)
+   |
+help: Remove assignment to unused variable `e`
+   |
+24 |         0 / 1
+   -     except Exception as e:
+25 +     except Exception:
+26 |         ...
+   |
+
+F841 [*] Local variable `e` is assigned to but never used
+  --> except_binding_scope.py:30:33
+   |
+28 |     try:
+29 |         1 / 0
+30 |     except ZeroDivisionError as e:
+   |                                 ^
+31 |         ...
+32 |     print(e)
+   |
+help: Remove assignment to unused variable `e`
+   |
+29 |         1 / 0
+   -     except ZeroDivisionError as e:
+30 +     except ZeroDivisionError:
+31 |         ...
+   |
+
+F821 Undefined name `e`
+  --> except_binding_scope.py:34:11
+   |
+32 |     print(e)
+33 |     del e
+34 |     print(e)
+   |           ^
+
+F841 [*] Local variable `e` is assigned to but never used
+  --> except_binding_scope.py:41:25
+   |
+39 |     try:
+40 |         pass
+41 |     except Exception as e:
+   |                         ^
+42 |         pass
+43 |     del e
+   |
+help: Remove assignment to unused variable `e`
+   |
+40 |         pass
+   -     except Exception as e:
+41 +     except Exception:
+42 |         pass
+   |
+
+F841 [*] Local variable `e` is assigned to but never used
+  --> except_binding_scope.py:51:25
+   |
+49 |     try:
+50 |         pass
+51 |     except Exception as e:
+   |                         ^
+52 |         pass
+53 |     del e
+   |
+help: Remove assignment to unused variable `e`
+   |
+50 |         pass
+   -     except Exception as e:
+51 +     except Exception:
+52 |         pass
+   |
+
+F841 [*] Local variable `e` is assigned to but never used
+  --> except_binding_scope.py:59:25
+   |
+57 |     try:
+58 |         pass
+59 |     except Exception as e:
+   |                         ^
+60 |         pass
+61 |     print(e)
+   |
+help: Remove assignment to unused variable `e`
+   |
+58 |         pass
+   -     except Exception as e:
+59 +     except Exception:
+60 |         pass
+   |
+
+F821 Undefined name `e`
+  --> except_binding_scope.py:61:11
+   |
+59 |     except Exception as e:
+60 |         pass
+61 |     print(e)
+   |           ^
+62 |     del e
+   |
+
+F821 Undefined name `e`
+  --> except_binding_scope.py:62:9
+   |
+60 |         pass
+61 |     print(e)
+62 |     del e
+   |         ^
+
+F841 [*] Local variable `module_name` is assigned to but never used
+  --> except_binding_scope.py:71:25
+   |
+69 |     try:
+70 |         pass
+71 |     except Exception as module_name:
+   |                         ^^^^^^^^^^^
+72 |         pass
+73 |     del module_name
+   |
+help: Remove assignment to unused variable `module_name`
+   |
+70 |         pass
+   -     except Exception as module_name:
+71 +     except Exception:
+72 |         pass
+   |
+
+F821 Undefined name `module_name`
+  --> except_binding_scope.py:73:9
+   |
+71 |     except Exception as module_name:
+72 |         pass
+73 |     del module_name
+   |         ^^^^^^^^^^^
+
+F841 [*] Local variable `enclosing_name` is assigned to but never used
+  --> except_binding_scope.py:83:29
+   |
+81 |         try:
+82 |             pass
+83 |         except Exception as enclosing_name:
+   |                             ^^^^^^^^^^^^^^
+84 |             pass
+85 |         del enclosing_name
+   |
+help: Remove assignment to unused variable `enclosing_name`
+   |
+82 |             pass
+   -         except Exception as enclosing_name:
+83 +         except Exception:
+84 |             pass
+   |
+
+F821 Undefined name `enclosing_name`
+  --> except_binding_scope.py:85:13
+   |
+83 |         except Exception as enclosing_name:
+84 |             pass
+85 |         del enclosing_name
+   |             ^^^^^^^^^^^^^^
+
+F841 [*] Local variable `e` is assigned to but never used
+  --> except_binding_scope.py:93:25
+   |
+91 |     except ValueError as e:
+92 |         print(e)
+93 |     except TypeError as e:
+   |                         ^
+94 |         pass
+   |
+help: Remove assignment to unused variable `e`
+   |
+92 |         print(e)
+   -     except TypeError as e:
+93 +     except TypeError:
+94 |         pass
+   |
+
+F841 [*] Local variable `e` is assigned to but never used
+   --> except_binding_scope.py:104:29
+    |
+102 |         try:
+103 |             pass
+104 |         except TypeError as e:
+    |                             ^
+105 |             pass
+106 |         print(e)
+    |
+help: Remove assignment to unused variable `e`
+    |
+103 |             pass
+    -         except TypeError as e:
+104 +         except TypeError:
+105 |             pass
+    |
+
+F841 [*] Local variable `module_name` is assigned to but never used
+   --> except_binding_scope.py:114:26
+    |
+112 |     try:
+113 |         pass
+114 |     except ValueError as module_name:
+    |                          ^^^^^^^^^^^
+115 |         pass
+116 |     try:
+    |
+help: Remove assignment to unused variable `module_name`
+    |
+113 |         pass
+    -     except ValueError as module_name:
+114 +     except ValueError:
+115 |         pass
+    |
+
+F841 [*] Local variable `module_name` is assigned to but never used
+   --> except_binding_scope.py:118:25
+    |
+116 |     try:
+117 |         pass
+118 |     except TypeError as module_name:
+    |                         ^^^^^^^^^^^
+119 |         pass
+120 |     del module_name
+    |
+help: Remove assignment to unused variable `module_name`
+    |
+117 |         pass
+    -     except TypeError as module_name:
+118 +     except TypeError:
+119 |         pass
+    |
+
+F821 Undefined name `module_name`
+   --> except_binding_scope.py:121:11
+    |
+119 |         pass
+120 |     del module_name
+121 |     print(module_name)
+    |           ^^^^^^^^^^^
+
+F841 [*] Local variable `e` is assigned to but never used
+   --> except_binding_scope.py:132:30
+    |
+130 |         try:
+131 |             pass
+132 |         except ValueError as e:
+    |                              ^
+133 |             pass
+134 |         try:
+    |
+help: Remove assignment to unused variable `e`
+    |
+131 |             pass
+    -         except ValueError as e:
+132 +         except ValueError:
+133 |             pass
+    |
+
+F841 [*] Local variable `e` is assigned to but never used
+   --> except_binding_scope.py:136:29
+    |
+134 |         try:
+135 |             pass
+136 |         except TypeError as e:
+    |                             ^
+137 |             pass
+138 |         del e
+    |
+help: Remove assignment to unused variable `e`
+    |
+135 |             pass
+    -         except TypeError as e:
+136 +         except TypeError:
+137 |             pass
+    |
+
+F821 Undefined name `e`
+   --> except_binding_scope.py:139:15
+    |
+137 |             pass
+138 |         del e
+139 |         print(e)
+    |               ^
+
+F841 [*] Local variable `module_name` is assigned to but never used
+   --> except_binding_scope.py:150:30
+    |
+148 |         try:
+149 |             pass
+150 |         except ValueError as module_name:
+    |                              ^^^^^^^^^^^
+151 |             pass
+152 |         except TypeError as e:
+    |
+help: Remove assignment to unused variable `module_name`
+    |
+149 |             pass
+    -         except ValueError as module_name:
+150 +         except ValueError:
+151 |             pass
+    |
+
+F841 [*] Local variable `e` is assigned to but never used
+   --> except_binding_scope.py:152:29
+    |
+150 |         except ValueError as module_name:
+151 |             pass
+152 |         except TypeError as e:
+    |                             ^
+153 |             pass
+154 |         # These assignments still honor the declarations.
+    |
+help: Remove assignment to unused variable `e`
+    |
+151 |             pass
+    -         except TypeError as e:
+152 +         except TypeError:
+153 |             pass
+    |
+
+F841 [*] Local variable `len` is assigned to but never used
+   --> except_binding_scope.py:162:21
+    |
+160 | try:
+161 |     pass
+162 | except Exception as len:
+    |                     ^^^
+163 |     pass
+164 | print(len)
+    |
+help: Remove assignment to unused variable `len`
+    |
+161 |     pass
+    - except Exception as len:
+162 + except Exception:
+163 |     pass
+    |
+
+F821 Undefined name `len`. Consider specifying `requires-python = ">= 3.0"` or `tool.ruff.target-version = "py30"` in your `pyproject.toml` file.
+   --> except_binding_scope.py:165:5
+    |
+163 |     pass
+164 | print(len)
+165 | del len
+    |     ^^^

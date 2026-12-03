@@ -186,3 +186,14 @@ def f(iterable):
 
         for some_non_local in iterable:
             yield some_non_local
+
+
+# OK: `del x` can delete the loop variable if the handler didn't run.
+def f():
+    for x in (1, 2, 3):
+        yield x
+    try:
+        pass
+    except Exception as x:
+        pass
+    del x

@@ -462,13 +462,29 @@ impl<'a> SemanticModel<'a> {
     pub fn resolve_del(&mut self, symbol: &'a str, range: TextRange) {
         self.materialize_builtin_binding(symbol);
 
-        let is_unbound = self.scopes[self.scope_id]
-            .get(symbol)
-            .is_none_or(|binding_id| {
-                // Treat the deletion of a name as a reference to that name.
-                self.add_local_reference(binding_id, ExprContext::Del, range);
-                self.bindings[binding_id].is_unbound()
-            });
+        let scope = &self.scopes[self.scope_id];
+        let binding_id = scope.get(symbol).map(|binding_id| {
+            // An earlier binding can survive if the handler didn't run. Unlike loads,
+            // deletions can't fall back to a builtin or an enclosing scope. Explicit
+            // global and nonlocal declarations have their own bindings in this scope.
+            // Check the scope's binding history: a walrus assignment inside a
+            // comprehension can bind in this scope even though it was defined elsewhere.
+            if let BindingKind::UnboundException(Some(shadowed_id)) = self.bindings[binding_id].kind
+                && !self.bindings[shadowed_id].kind.is_builtin()
+                && scope
+                    .shadowed_bindings(binding_id)
+                    .any(|id| id == shadowed_id)
+            {
+                shadowed_id
+            } else {
+                binding_id
+            }
+        });
+        let is_unbound = binding_id.is_none_or(|binding_id| {
+            // Treat the deletion of a name as a reference to that name.
+            self.add_local_reference(binding_id, ExprContext::Del, range);
+            self.bindings[binding_id].is_unbound()
+        });
 
         // If the binding is unbound, we need to add an unresolved reference.
         if is_unbound {

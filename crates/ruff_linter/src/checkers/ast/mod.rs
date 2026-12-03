@@ -2847,6 +2847,7 @@ impl<'a> Checker<'a> {
 
         // Create the `Binding`.
         let is_annotation = kind.is_annotation();
+        let is_bound_exception = kind.is_bound_exception();
         let binding_id = self.semantic.push_binding(name, range, kind, flags);
 
         // If the name is private, mark is as such.
@@ -2861,29 +2862,25 @@ impl<'a> Checker<'a> {
             return binding_id;
         }
 
-        // If this binding replaces an existing one, copy its references.
         if let Some(shadowed_id) = self.semantic.scopes[scope_id].add(name, binding_id) {
-            // Avoid shadowing builtins.
             let shadowed = &self.semantic.bindings[shadowed_id];
-            if !matches!(
-                shadowed.kind,
-                BindingKind::Builtin | BindingKind::Deletion | BindingKind::UnboundException(_)
-            ) {
-                let references = shadowed.references.clone();
-                let is_global = shadowed.is_global();
-                let is_nonlocal = shadowed.is_nonlocal();
+            let declaration_flags =
+                shadowed.flags & (BindingFlags::GLOBAL | BindingFlags::NONLOCAL);
 
-                // If the shadowed binding was global, then this one is too.
-                if is_global {
-                    self.semantic.bindings[binding_id].flags |= BindingFlags::GLOBAL;
-                }
+            // A handler binds a new exception object. References to the shadowed binding
+            // (including an enclosing handler's exception) don't use the new target.
+            let references = (!is_bound_exception
+                && !matches!(
+                    shadowed.kind,
+                    BindingKind::Builtin | BindingKind::Deletion | BindingKind::UnboundException(_)
+                ))
+            .then(|| shadowed.references.clone());
 
-                // If the shadowed binding was non-local, then this one is too.
-                if is_nonlocal {
-                    self.semantic.bindings[binding_id].flags |= BindingFlags::NONLOCAL;
-                }
-
-                self.semantic.bindings[binding_id].references = references;
+            let binding = &mut self.semantic.bindings[binding_id];
+            // The declaration still applies after the handler cleans up its target.
+            binding.flags |= declaration_flags;
+            if let Some(references) = references {
+                binding.references = references;
             }
         } else if let Some(shadowed_id) = self
             .semantic

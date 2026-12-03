@@ -199,6 +199,20 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn except_binding_scope() -> Result<()> {
+        let diagnostics = test_path(
+            Path::new("pyflakes/except_binding_scope.py"),
+            &LinterSettings::for_rules([
+                Rule::UndefinedName,
+                Rule::UndefinedLocal,
+                Rule::UnusedVariable,
+            ]),
+        )?;
+        assert_diagnostics!(diagnostics);
+        Ok(())
+    }
+
     #[test_case(Rule::UndefinedName, Path::new("F821_29.py"))]
     fn rules_with_flake8_type_checking_settings_enabled(
         rule_code: Rule,

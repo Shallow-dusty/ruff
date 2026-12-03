@@ -121,18 +121,22 @@ pub(crate) fn yield_in_for_loop(checker: &Checker, stmt_for: &ast::StmtFor) {
 
     // If any of the bound names are used outside of the yield itself, don't rewrite.
     if collect_names(value).any(|name| {
-        checker
-            .semantic()
-            .current_scope()
-            .get_all(name.id.as_str())
-            // Skip unbound bindings like `del x`
-            .find(|&id| !checker.semantic().binding(id).is_unbound())
-            .is_some_and(|binding_id| {
-                let binding = checker.semantic().binding(binding_id);
-                binding.references.iter().any(|reference_id| {
-                    checker.semantic().reference(*reference_id).range() != name.range()
-                })
-            })
+        let semantic = checker.semantic();
+        let used_elsewhere = |binding_id| {
+            semantic
+                .binding(binding_id)
+                .references()
+                .any(|reference_id| semantic.reference(reference_id).range() != name.range())
+        };
+
+        // Check the loop binding itself: a later exception target doesn't inherit its
+        // references. Still consider the latest bound name for ordinary reassignments.
+        semantic.resolve_name(name).is_some_and(used_elsewhere)
+            || semantic
+                .current_scope()
+                .get_all(name.id.as_str())
+                .find(|&id| !semantic.binding(id).is_unbound())
+                .is_some_and(used_elsewhere)
     }) {
         return;
     }
