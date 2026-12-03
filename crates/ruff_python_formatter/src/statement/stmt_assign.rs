@@ -19,6 +19,7 @@ use crate::expression::{
 };
 use crate::other::interpolated_string::InterpolatedStringLayout;
 use crate::prelude::*;
+use crate::preview::is_split_assignment_value_first_enabled;
 use crate::statement::trailing_semicolon;
 use crate::string::StringLikeExtensions;
 use crate::string::implicit::{
@@ -68,9 +69,16 @@ impl FormatNodeRule<StmtAssign> for FormatStmtAssign {
             }
             .fmt(f)?;
         }
-        // Avoid parenthesizing the value for single-target assignments where the
-        // target has its own parentheses (list, dict, tuple, ...) and the target expands.
-        else if has_target_own_parentheses(first, f.context())
+        // Try breaking the value before a target that can expand within its own delimiters.
+        // Keep explicitly parenthesized first targets on the path that preserves those parentheses.
+        else if (has_target_own_parentheses(first, f.context())
+            || (is_split_assignment_value_first_enabled(f.context())
+                && first.is_attribute_expr()
+                && is_attribute_with_parenthesized_value(first, f.context())
+                // Keep the existing string layout for attribute targets. Right-to-left can
+                // join concatenated strings into one literal on the first pass, then drop the
+                // parentheses on the second pass when the attribute target has to split.
+                && StringLike::try_from(value.as_ref()).is_err()))
             && !f.context().is_expression_parenthesized(first.into())
         {
             FormatStatementsLastExpression::RightToLeft {
