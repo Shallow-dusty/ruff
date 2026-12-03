@@ -585,6 +585,13 @@ impl Format<PyFormatContext<'_>> for FormatStatementsLastExpression<'_> {
                 let expression_comments = comments.leading_dangling_trailing(*value);
                 let first_attribute_target =
                     matches!(before_operator, AnyBeforeOperator::FirstAttributeTarget(_));
+                // An extra indent can make a nested call argument or index too wide
+                // even when the opening line fits. Prefer splitting the target in that case.
+                let best_fit_mode = if first_attribute_target {
+                    BestFittingMode::AllLines
+                } else {
+                    BestFittingMode::FirstLine
+                };
 
                 // Don't inline comments for attribute and call expressions for black compatibility
                 let inline_comments = if should_inline_comments
@@ -784,6 +791,7 @@ impl Format<PyFormatContext<'_>> for FormatStatementsLastExpression<'_> {
                         flat_target_parenthesize_value,
                         split_target_flat_value
                     ]
+                    .with_mode(best_fit_mode)
                     .fmt(f)
                 } else if let Some(format_implicit_flat) = &format_implicit_flat {
                     // F-String containing an expression with a magic trailing comma, a comment, or a
@@ -1073,6 +1081,7 @@ impl Format<PyFormatContext<'_>> for FormatStatementsLastExpression<'_> {
                         flat_target_parenthesize_value,
                         split_target_flat_value
                     ]
+                    .with_mode(best_fit_mode)
                     .fmt(f)
                 }
             }

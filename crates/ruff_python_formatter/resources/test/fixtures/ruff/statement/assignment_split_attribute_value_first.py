@@ -8,6 +8,10 @@ factory(request_id).payload.encoding = some_function_with_a_name_long_enough_to_
 # If the call's opening parenthesis fits, split the argument list instead.
 records[request_id].payload = make_payload(first_argument_with_a_long_name, second_argument_with_a_long_name)
 
+# Splitting the target avoids an extra indent that would make the argument or index too wide.
+records[request_id].delivery_configuration = resolve_shipping_configuration_for_destination("Carrier requires a postal code for international deliveries to this destination.")
+an_unusually_verbose_package_record_cache[lookup_key].windows_by_region.delivery = receiver[shipping_statusshipping_statusshipping_statusshipping_statusshipping_statusxxxxxxx].description
+
 # A list can also split without adding parentheses around the value.
 records[request_id].payload = [first_item_with_a_long_name, second_item_with_a_long_name]
 
