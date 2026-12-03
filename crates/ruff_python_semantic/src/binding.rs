@@ -439,6 +439,9 @@ bitflags! {
         /// The import was lazy when its binding was created.
         const LAZY = 1 << 14;
 
+        /// A shared annotation reference can resolve to this or another binding at runtime.
+        const AMBIGUOUS_ANNOTATION = 1 << 15;
+
         /// The binding represents any type alias.
         const TYPE_ALIAS = Self::ANNOTATED_TYPE_ALIAS.bits() | Self::DEFERRED_TYPE_ALIAS.bits();
     }

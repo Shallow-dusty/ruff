@@ -6,7 +6,7 @@ use std::process::{Command, Stdio};
 use std::str;
 
 use anyhow::Result;
-use indoc::indoc;
+use indoc::{formatdoc, indoc};
 
 use insta_cmd::{assert_cmd_snapshot, get_cargo_bin};
 use ruff_python_trivia::textwrap::dedent;
@@ -4203,12 +4203,13 @@ fn pep695_deferred_generic_rename() -> Result<()> {
             attr: _T
             quoted: "_T"
 
-            def method(self, x: _T) -> "_T": ...
+        class Outer[_N]:
+            def method(self, x: _N) -> "_N": ...
 
             class Nested:
-                attr: _T
+                attr: _N
 
-            type Alias = tuple[_T, "_T"]
+            type Alias = tuple[_N, "_N"]
 
         type Alias[_T] = tuple[_T, "_T"]
         external: _T
@@ -4226,12 +4227,13 @@ fn pep695_deferred_generic_rename() -> Result<()> {
             attr: T
             quoted: "T"
 
-            def method(self, x: T) -> "T": ...
+        class Outer[N]:
+            def method(self, x: N) -> "N": ...
 
             class Nested:
-                attr: T
+                attr: N
 
-            type Alias = tuple[T, "T"]
+            type Alias = tuple[N, "N"]
 
         type Alias[_T] = tuple[_T, "_T"]
         external: _T
@@ -4387,6 +4389,96 @@ fn pep695_deferred_generic_rename_without_applicable_fix() -> Result<()> {
         "{output:?}",
     );
     assert_eq!(test.read_file("test.py")?, source);
+    Ok(())
+}
+
+#[test]
+fn pep695_stringified_method_annotation_shares_module_binding() -> Result<()> {
+    for (version, prefix, annotation) in [
+        ("py312", "from __future__ import annotations\n", "_Day"),
+        ("py314", "from __future__ import annotations\n", "_Day"),
+        ("py312", "", r#""_Day""#),
+        ("py314", "", r#""_Day""#),
+    ] {
+        let source = formatdoc! {"
+            {prefix}from datetime import date as _Day
+
+            class Box[_Day]:
+                def value(self) -> {annotation}: ...
+        "};
+        let test = CliTest::with_file("test.py", &source)?;
+        let output = test
+            .check_command()
+            .args([
+                "--isolated",
+                "--select=F401,UP049",
+                "--target-version",
+                version,
+                "--fix",
+                "test.py",
+            ])
+            .output()?;
+        let stdout = str::from_utf8(&output.stdout)?;
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(stdout.contains("UP049"), "{stdout}");
+        assert!(!stdout.contains("F401"), "{stdout}");
+        assert_eq!(test.read_file("test.py")?, source);
+    }
+    Ok(())
+}
+
+#[test]
+fn pep695_type_parameter_rename_avoids_deferred_annotation_conflicts() -> Result<()> {
+    for (filename, source) in [
+        (
+            "test.py",
+            indoc! {"
+            _A = bytes
+
+            def outer[_A]():
+                A: int
+                def inner(x: _A): ...
+                return inner
+            "},
+        ),
+        (
+            "test.pyi",
+            indoc! {"
+            class Box[_A]:
+                A: int
+                attr: _A
+            "},
+        ),
+        (
+            "test.py",
+            indoc! {"
+            _G = float
+
+            class Container:
+                _G = bytes
+                def method[_G](self, x: _G) -> _G: ...
+            "},
+        ),
+    ] {
+        let test = CliTest::with_file(filename, source)?;
+        let output = test
+            .check_command()
+            .args([
+                "--isolated",
+                "--select=UP049",
+                "--target-version=py314",
+                "--fix",
+                "--unsafe-fixes",
+                filename,
+            ])
+            .output()?;
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(
+            str::from_utf8(&output.stdout)?.contains("UP049"),
+            "{output:?}"
+        );
+        assert_eq!(test.read_file(filename)?, source);
+    }
     Ok(())
 }
 

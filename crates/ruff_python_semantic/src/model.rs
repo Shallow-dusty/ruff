@@ -509,6 +509,62 @@ impl<'a> SemanticModel<'a> {
         Some(global)
     }
 
+    /// Find a runtime binding that can conflict with the lexical type parameter in an annotation.
+    fn conflicting_annotation_binding(
+        &self,
+        symbol: &str,
+        type_scope: ScopeId,
+    ) -> Option<(ScopeId, BindingId)> {
+        if self.in_stub_file() || !self.in_annotation() {
+            return None;
+        }
+
+        let scope = self.current_scope();
+        let owner_type_scope = match scope.kind {
+            ScopeKind::Type => self.scope_id,
+            ScopeKind::Class(_) => scope.parent?,
+            // Function-local annotations do not become part of `__annotations__`.
+            _ => return None,
+        };
+
+        let (scope_id, alternative) = if self.in_string_type_definition()
+            || self.flags.contains(SemanticModelFlags::FUTURE_ANNOTATIONS)
+        {
+            // `typing.get_type_hints` gets the type parameters from the annotated object,
+            // not from enclosing classes or functions. An outer type parameter and a module
+            // name can therefore both be used by the same annotation.
+            if owner_type_scope == type_scope {
+                return None;
+            }
+            (ScopeId::global(), self.scopes.global().get(symbol)?)
+        } else if self.target_version.defers_annotations()
+            && self.in_future_type_definition()
+            && scope.kind.is_type()
+        {
+            // A method's Python 3.14 annotation function can resolve a name in the
+            // enclosing class namespace before falling back to the method's type parameter.
+            let (_, scope_id) = self
+                .scopes
+                .visible_ancestor_ids(self.scope_id)
+                .find(|&(_, id)| self.scopes[id].kind.is_class())?;
+            (scope_id, self.scopes[scope_id].get(symbol)?)
+        } else {
+            return None;
+        };
+        (!self.bindings[alternative].is_unbound()).then_some((scope_id, alternative))
+    }
+
+    /// Return whether a bare annotation declares this name in a scope visible to a load.
+    pub fn has_annotation_declaration_in_scope(&self, symbol: &str, scope_id: ScopeId) -> bool {
+        self.scopes.visible_ancestor_ids(scope_id).any(|(_, id)| {
+            let scope = &self.scopes[id];
+            (scope.kind.is_function() || self.in_stub_file())
+                && scope
+                    .get(symbol)
+                    .is_some_and(|binding| self.bindings[binding].kind.is_annotation())
+        })
+    }
+
     /// Resolve a `load` reference to an [`ast::ExprName`].
     pub fn resolve_load(&mut self, name: &'a ast::ExprName) -> ReadResult {
         if self.in_forward_reference()
@@ -554,6 +610,37 @@ impl<'a> SemanticModel<'a> {
                 }
 
                 match self.bindings[binding_id].kind {
+                    BindingKind::TypeParam => {
+                        if let Some((alternative_scope, alternative)) =
+                            self.conflicting_annotation_binding(name.id.as_str(), scope_id)
+                        {
+                            // Keep both bindings used and prevent a rename of either one from
+                            // changing the other interpretation of this annotation.
+                            self.bindings[binding_id].flags |= BindingFlags::AMBIGUOUS_ANNOTATION;
+                            let submodule = self.resolve_submodule(
+                                name.id.as_str(),
+                                alternative_scope,
+                                alternative,
+                            );
+                            let alternative_reference = if alternative_scope.is_global() {
+                                self.resolved_references.push(
+                                    alternative_scope,
+                                    self.node_id,
+                                    ExprContext::Load,
+                                    self.flags,
+                                    name.range,
+                                )
+                            } else {
+                                reference_id
+                            };
+                            for id in std::iter::once(alternative).chain(submodule) {
+                                self.bindings[id].flags |= BindingFlags::AMBIGUOUS_ANNOTATION;
+                                self.bindings[id].references.push(alternative_reference);
+                            }
+                        }
+                        self.resolved_names.insert(name.into(), binding_id);
+                        return ReadResult::Resolved(binding_id);
+                    }
                     // Type annotations are generally not treated as resolved. For example, given:
                     //
                     // ```python
@@ -3301,7 +3388,17 @@ mod tests {
             );
             assert_eq!(model.resolve_name(name), Some(type_param));
         }
-        assert!(model.binding(global).is_unused());
+        let has_runtime_alternative = !model.in_stub_file()
+            && (flags.contains(SemanticModelFlags::FUTURE_ANNOTATIONS)
+                || flags.contains(SemanticModelFlags::SIMPLE_STRING_TYPE_DEFINITION));
+        assert_eq!(model.binding(global).is_unused(), !has_runtime_alternative);
+        assert_eq!(
+            model
+                .binding(type_param)
+                .flags
+                .contains(BindingFlags::AMBIGUOUS_ANNOTATION),
+            has_runtime_alternative,
+        );
         let scopes = model
             .binding(type_param)
             .references()
@@ -3322,7 +3419,7 @@ mod tests {
         assert_eq!(model.lookup_symbol("_T"), Symbol::Binding(global));
         assert!(matches!(model.resolve_load(name), ReadResult::Resolved(id) if id == global));
         assert_eq!(model.resolve_name(name), Some(global));
-        let global_reference = model.binding(global).references().next().unwrap();
+        let global_reference = model.binding(global).references().last().unwrap();
         assert_eq!(
             model.reference(global_reference).scope_id(),
             ScopeId::global()

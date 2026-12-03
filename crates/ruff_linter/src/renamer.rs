@@ -5,7 +5,7 @@ use itertools::Itertools;
 
 use ruff_python_ast as ast;
 use ruff_python_codegen::Stylist;
-use ruff_python_semantic::{Binding, BindingKind, Scope, ScopeId, SemanticModel};
+use ruff_python_semantic::{Binding, BindingFlags, BindingKind, Scope, ScopeId, SemanticModel};
 use ruff_python_stdlib::{builtins::is_python_builtin, keyword::is_keyword};
 use ruff_text_size::Ranged;
 
@@ -143,7 +143,7 @@ impl Renamer {
         let scope = scope_id.map_or(scope, |scope_id| &semantic.scopes[scope_id]);
         edits.extend(Renamer::rename_in_scope(
             name, target, scope, semantic, stylist,
-        ));
+        )?);
 
         // Find any scopes in which the symbol is referenced as `nonlocal` or `global`. For example,
         // given:
@@ -175,7 +175,7 @@ impl Renamer {
             let scope = &semantic.scopes[scope_id];
             edits.extend(Renamer::rename_in_scope(
                 name, target, scope, semantic, stylist,
-            ));
+            )?);
         }
 
         // Deduplicate any edits.
@@ -196,12 +196,17 @@ impl Renamer {
         scope: &Scope,
         semantic: &SemanticModel,
         stylist: &Stylist,
-    ) -> Vec<Edit> {
+    ) -> Result<Vec<Edit>> {
         let mut edits = vec![];
 
         // Iterate over every binding to the name in the scope.
         for binding_id in scope.get_all(name) {
             let binding = semantic.binding(binding_id);
+            if binding.flags.contains(BindingFlags::AMBIGUOUS_ANNOTATION) {
+                return Err(anyhow!(
+                    "An annotation can also resolve `{name}` to another binding"
+                ));
+            }
 
             // Rename the binding.
             if let Some(edit) = Renamer::rename_binding(binding, name, target) {
@@ -243,7 +248,7 @@ impl Renamer {
         edits.sort();
         edits.dedup();
 
-        edits
+        Ok(edits)
     }
 
     /// If the r.h.s. of a call expression is a call expression,
@@ -413,7 +418,11 @@ impl ShadowedKind {
 
         let semantic = checker.semantic();
 
-        if !semantic.is_available_in_scope(new_name, binding.scope) {
+        let conflicts = |scope| {
+            !semantic.is_available_in_scope(new_name, scope)
+                || semantic.has_annotation_declaration_in_scope(new_name, scope)
+        };
+        if conflicts(binding.scope) {
             return ShadowedKind::Some;
         }
 
@@ -421,7 +430,7 @@ impl ShadowedKind {
             .references()
             .map(|reference_id| semantic.reference(reference_id).scope_id())
             .dedup()
-            .any(|scope| !semantic.is_available_in_scope(new_name, scope))
+            .any(conflicts)
         {
             return ShadowedKind::Some;
         }
